@@ -170,6 +170,47 @@ pub fn document_latin_fonts(bold: bool) -> Vec<&'static CraftFont> {
     vec![if bold { &INTER_SEMIBOLD_FACE } else { &INTER_REGULAR_FACE }]
 }
 
+pub static COMPANY_FONTS: &[CraftFont] = &[
+    CraftFont { family: "Tahoma", style: "Regular", scripts: LATIN_SCRIPTS, bytes: include_bytes!("../../../assets/fonts/company/Tahoma-Regular.ttf") },
+    CraftFont { family: "Tahoma", style: "Bold", scripts: LATIN_SCRIPTS, bytes: include_bytes!("../../../assets/fonts/company/Tahoma-Bold.ttf") },
+    CraftFont { family: "THSarabunPSK", style: "Regular", scripts: &["Thai"], bytes: include_bytes!("../../../assets/fonts/company/THSarabunPSK-Regular.ttf") },
+    CraftFont { family: "THSarabunPSK", style: "Bold", scripts: &["Thai"], bytes: include_bytes!("../../../assets/fonts/company/THSarabunPSK-Bold.ttf") },
+    CraftFont { family: "Arial", style: "Regular", scripts: LATIN_SCRIPTS, bytes: include_bytes!("../../../assets/fonts/company/Arial-Regular.ttf") },
+    CraftFont { family: "Arial", style: "Bold", scripts: LATIN_SCRIPTS, bytes: include_bytes!("../../../assets/fonts/company/Arial-Bold.ttf") },
+    CraftFont { family: "ArialNarrow", style: "Regular", scripts: LATIN_SCRIPTS, bytes: include_bytes!("../../../assets/fonts/company/ArialNarrow-Regular.ttf") },
+    CraftFont { family: "ArialNarrow", style: "Bold", scripts: LATIN_SCRIPTS, bytes: include_bytes!("../../../assets/fonts/company/ArialNarrow-Bold.ttf") },
+    CraftFont { family: "Calibri", style: "Regular", scripts: LATIN_SCRIPTS, bytes: include_bytes!("../../../assets/fonts/company/Calibri-Regular.ttf") },
+    CraftFont { family: "Calibri", style: "Bold", scripts: LATIN_SCRIPTS, bytes: include_bytes!("../../../assets/fonts/company/Calibri-Bold.ttf") },
+    CraftFont { family: "Leelawadee", style: "Regular", scripts: &["Thai"], bytes: include_bytes!("../../../assets/fonts/company/Leelawadee-Regular.ttf") },
+    CraftFont { family: "Leelawadee", style: "Bold", scripts: &["Thai"], bytes: include_bytes!("../../../assets/fonts/company/Leelawadee-Bold.ttf") },
+    CraftFont { family: "Times New Roman", style: "Regular", scripts: LATIN_SCRIPTS, bytes: include_bytes!("../../../assets/fonts/company/TimesNewRoman-Regular.ttf") },
+    CraftFont { family: "Times New Roman", style: "Bold", scripts: LATIN_SCRIPTS, bytes: include_bytes!("../../../assets/fonts/company/TimesNewRoman-Bold.ttf") },
+    CraftFont { family: "Courier New", style: "Regular", scripts: LATIN_SCRIPTS, bytes: include_bytes!("../../../assets/fonts/company/CourierNew-Regular.ttf") },
+    CraftFont { family: "Courier New", style: "Bold", scripts: LATIN_SCRIPTS, bytes: include_bytes!("../../../assets/fonts/company/CourierNew-Bold.ttf") },
+];
+
+pub static COMPANY_FAMILIES: &[(&str, &str)] = &[
+    ("Tahoma", "Tahoma"),
+    ("THSarabunPSK", "TH Sarabun PSK"),
+    ("Arial", "Arial"),
+    ("ArialNarrow", "Arial Narrow"),
+    ("Calibri", "Calibri"),
+    ("Leelawadee", "Leelawadee"),
+    ("Times New Roman", "Times New Roman"),
+    ("Courier New", "Courier New"),
+];
+
+pub fn company_font(family: &str, bold: bool) -> Option<&'static CraftFont> {
+    let key = crate::embedding::face_key(family);
+    let style = if bold { "Bold" } else { "Regular" };
+    let mut matches = COMPANY_FONTS.iter().filter(|f| f.family.eq_ignore_ascii_case(family) || crate::embedding::face_key(f.family) == key);
+    let first = matches.next()?;
+    if first.style == style {
+        return Some(first);
+    }
+    matches.find(|f| f.style == style).or(Some(first))
+}
+
 fn document_face(faces: &[CraftFont], serif: bool, bold: bool) -> Option<&CraftFont> {
     document_faces(faces, serif, bold).into_iter().next()
 }

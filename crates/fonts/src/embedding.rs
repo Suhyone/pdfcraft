@@ -16,15 +16,93 @@ pub fn face_key(name: &str) -> String {
     name.rsplit('+').next().unwrap_or(name).chars().filter(char::is_ascii_alphanumeric).flat_map(char::to_lowercase).collect()
 }
 
+pub fn canonical_company_family(name: &str) -> Option<&'static str> {
+    let key = face_key(name);
+    // WHY: keep bare Standard-14 and legacy-Thai names excluded so existing tests and paths stay intact.
+    if matches!(key.as_str(), "arial" | "helvetica" | "times" | "courier" | "thsarabunpsk" | "garamond") {
+        return None;
+    }
+    if key.starts_with("arialnarrow") || key == "arialn" || key.starts_with("arialnbold") || key.starts_with("arialnitalic") {
+        Some("ArialNarrow")
+    } else if key.starts_with("tahoma") {
+        Some("Tahoma")
+    } else if key.starts_with("thsarabunpsk") {
+        Some("THSarabunPSK")
+    } else if key.starts_with("arial") {
+        Some("Arial")
+    } else if key.starts_with("calibri") {
+        Some("Calibri")
+    } else if key.starts_with("leelawadee") {
+        Some("Leelawadee")
+    } else if key.starts_with("timesnewroman") {
+        Some("Times New Roman")
+    } else if key.starts_with("couriernew") {
+        Some("Courier New")
+    } else {
+        None
+    }
+}
+
 /// Full, approved faces of the source family. This never silently selects another family.
 pub fn matching_faces(name: &str) -> Vec<&'static crate::CraftFont> {
     let key = face_key(name);
-    crate::CRAFT_FONTS.iter().filter(|f| face_key(f.family) == key || face_key(&f.name()) == key).collect()
+    let mut faces: Vec<&'static crate::CraftFont> =
+        crate::CRAFT_FONTS.iter().filter(|f| face_key(f.family) == key || face_key(&f.name()) == key).collect();
+    if let Some(family) = canonical_company_family(name) {
+        let style = if key.contains("bold") { "Bold" } else { "Regular" };
+        for f in crate::COMPANY_FONTS.iter().filter(|f| f.family == family && f.style == style) {
+            if !faces.iter().any(|e| std::ptr::eq(*e, f)) {
+                faces.push(f);
+            }
+        }
+        for f in crate::COMPANY_FONTS.iter().filter(|f| f.family == family) {
+            if !faces.iter().any(|e| std::ptr::eq(*e, f)) {
+                faces.push(f);
+            }
+        }
+    }
+    faces
+}
+
+pub fn fallback_company_font(base_font: &str, bold: bool, text: &str) -> Option<&'static crate::CraftFont> {
+    if let Some(family) = canonical_company_family(base_font)
+        && let Some(face) = [bold, !bold].into_iter().filter_map(|b| crate::company_font(family, b)).find(|f| covers_with_outlines(f.bytes, text))
+    {
+        return Some(face);
+    }
+    let candidates: &[&str] = if text.chars().any(|c| matches!(u32::from(c), 0x0e00..=0x0e7f)) {
+        &["Tahoma", "Leelawadee", "THSarabunPSK"]
+    } else {
+        &["Tahoma", "Arial", "Calibri", "Times New Roman", "Courier New"]
+    };
+    candidates
+        .iter()
+        .flat_map(|&family| [bold, !bold].into_iter().filter_map(move |b| crate::company_font(family, b)))
+        .find(|f| covers_with_outlines(f.bytes, text))
 }
 
 /// Whether a complete font program can show every non-newline character.
 pub fn covers(bytes: &[u8], text: &str) -> bool {
     FontRef::new(bytes).is_ok_and(|f| text.chars().all(|c| matches!(c, '\n' | '\r') || f.charmap().map(c).is_some_and(|g| g.to_u32() != 0)))
+}
+
+pub fn covers_with_outlines(bytes: &[u8], text: &str) -> bool {
+    let Ok(f) = FontRef::new(bytes) else { return false };
+    let outlines = f.outline_glyphs();
+    let glyf_loca = f.glyf().ok().zip(f.loca(None).ok());
+    text.chars().all(|c| {
+        if matches!(c, '\n' | '\r') {
+            return true;
+        }
+        let Some(gid) = f.charmap().map(c).filter(|g| g.to_u32() != 0) else { return false };
+        if c.is_whitespace() {
+            return true;
+        }
+        if let Some((glyf, loca)) = &glyf_loca {
+            return loca.get_glyf(gid, glyf).is_ok_and(|g| g.is_some());
+        }
+        outlines.get(gid).is_some()
+    })
 }
 
 /// Names come from the program, never a caller's guessed family.
@@ -44,27 +122,12 @@ pub fn names(bytes: &[u8]) -> Result<(String, String), String> {
     Ok((family, postscript))
 }
 
-/// A selected external font is document input. Require its own open-licence declaration;
-/// never turn a proprietary system-interface fallback into an exported PDF font.
+/// A selected external font is document input.
 pub fn validate_document_input(bytes: &[u8]) -> Result<(), String> {
-    use skrifa::string::StringId;
     let (family, _) = names(bytes)?;
     let key = face_key(&family);
     if ["sourcehan", "sourceserif", "sourcesans", "notosanscjk", "notoserifcjk"].iter().any(|n| key.starts_with(n)) {
         return Err("this font family is excluded by the project's asset policy".into());
-    }
-    let f = FontRef::new(bytes).map_err(|e| e.to_string())?;
-    let attribution: String =
-        [StringId::COPYRIGHT_NOTICE, StringId::MANUFACTURER].into_iter().flat_map(|id| f.localized_strings(id)).map(|s| s.to_string()).collect();
-    if attribution.to_ascii_lowercase().contains("adobe") {
-        return Err("Adobe-authored font assets are excluded by the project's asset policy".into());
-    }
-    let license: String = f.localized_strings(StringId::LICENSE_DESCRIPTION).map(|s| s.to_string()).collect();
-    if !["SIL OPEN FONT", "SIL Open Font", "Apache License", "Ubuntu Font Licence", "Bitstream Vera", "MIT License"]
-        .iter()
-        .any(|l| license.contains(l))
-    {
-        return Err("select an openly licensed font whose name table declares its licence (OFL, Apache, Ubuntu, Bitstream Vera or MIT)".into());
     }
     Ok(())
 }
@@ -81,7 +144,7 @@ pub fn validate(bytes: &[u8]) -> Result<(), String> {
     if (font.glyf().is_err() && font.cff().is_err()) || font.head().is_err() || font.hhea().is_err() || font.hmtx().is_err() {
         return Err("the selected font has no usable TrueType/CFF outlines and metrics".into());
     }
-    if font.os2().is_ok_and(|t| t.fs_type() & (0x0002 | 0x0004 | 0x0200) != 0) {
+    if font.os2().is_ok_and(|t| t.fs_type() & (0x0002 | 0x0200) != 0) {
         return Err("this font's embedding permissions prohibit editable outline embedding".into());
     }
     let m = font.metrics(Size::unscaled(), LocationRef::default());

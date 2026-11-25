@@ -140,7 +140,11 @@ pub(crate) fn hit(cx: &PageCx<'_>, view: &DocView, p: Pos2, on_link: bool) -> Op
         Some(a) => (a, false),
         None => (cx.click_target(p)?, true),
     };
-    let a = Some(a).filter(|a| bodies && pick(a))?;
+    let selected_line_body = !member
+        && matches!(cx.tool, QuickTool::Comment(CommentTool::Line | CommentTool::Arrow))
+        && view.comments.selected == Some((cx.page, a.index))
+        && a.subtype == "Line";
+    let a = Some(a).filter(|a| (bodies || selected_line_body) && pick(a))?;
     // A click on a highlight over a link follows the link, so the link's hand and tip show there.
     if cx.tool == QuickTool::Select && a.subtype == "Highlight" && on_link {
         return None;

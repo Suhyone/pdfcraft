@@ -25,11 +25,12 @@ const SNAP: f32 = 6.0;
 const CURVE_STEPS: usize = 16;
 /// How close (screen points) a press must be to a path to select it.
 const PICK: f32 = 5.0;
-/// The most paths one rectangle may pick up (the engine's own limit, as the message names it).
-const MAX_OBJECTS: usize = 100;
+/// The most paths one rectangle may pick up.
+const MAX_OBJECTS: usize = 2000;
 /// A click picks up the lines within this many page units of it.
 const CLICK_REACH: f32 = 3.0;
 const BLUE: Color32 = Color32::from_rgb(0x14, 0x73, 0xE6);
+const HANDLES: [(i8, i8); 8] = [(-1, -1), (0, -1), (1, -1), (1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0)];
 
 /// The paths picked up on one page, and the point being dragged.
 #[derive(Clone, Debug, PartialEq)]
@@ -48,22 +49,32 @@ pub struct VectorEditState {
     pub connectors: Vec<Connector>,
     /// The paths of the callout being dragged, as they were when the drag began.
     pub(crate) snapshot: Snapshot,
-    /// The frame being dragged, and where in the page the drag began.
+    /// The body being dragged, and where in the page the drag began.
     pub(crate) body: Option<BodyGrab>,
+    /// The 8-handle resize currently being dragged.
+    pub(crate) resize: Option<ResizeGrab>,
 }
 
-/// A callout's frame held by the pointer: the picked-up path's index, and the page point (user
-/// space) the press landed on.
+/// A body held by the pointer: `Some(i)` for one path, `None` for the group box.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct BodyGrab {
-    pub frame: usize,
+    pub path: Option<usize>,
     pub origin: [f64; 2],
+}
+
+/// An 8-handle resize drag on a selected path (`Some(i)`) or the group box (`None`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ResizeGrab {
+    pub path: Option<usize>,
+    pub ux: i8,
+    pub uy: i8,
+    pub bbox: [f64; 4],
 }
 
 impl VectorEditState {
     pub fn new(page: usize, region: [f64; 4], paths: Vec<VectorPath>, generation: u64) -> Self {
         let connectors = pdfcraft_engine::connectors(&paths);
-        Self { page, region, paths, generation, selected: None, grab: None, connectors, snapshot: Vec::new(), body: None }
+        Self { page, region, paths, generation, selected: None, grab: None, connectors, snapshot: Vec::new(), body: None, resize: None }
     }
 
     /// The callout whose leader is picked-up path `index`.
@@ -172,13 +183,123 @@ fn distance_to_segment(p: Pos2, a: Pos2, b: Pos2) -> f32 {
     p.distance(a + ab * t)
 }
 
+fn handle_pos(r: Rect, (hx, hy): (i8, i8)) -> Pos2 {
+    let x = match hx {
+        -1 => r.left(),
+        0 => r.center().x,
+        _ => r.right(),
+    };
+    let y = match hy {
+        -1 => r.top(),
+        0 => r.center().y,
+        _ => r.bottom(),
+    };
+    Pos2::new(x, y)
+}
+
+fn resize_cursor(hx: i8, hy: i8) -> egui::CursorIcon {
+    match (hx, hy) {
+        (0, _) => egui::CursorIcon::ResizeVertical,
+        (_, 0) => egui::CursorIcon::ResizeHorizontal,
+        (-1, -1) | (1, 1) => egui::CursorIcon::ResizeNwSe,
+        _ => egui::CursorIcon::ResizeNeSw,
+    }
+}
+
+fn path_bbox(path: &VectorPath) -> Option<[f64; 4]> {
+    let mut b = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
+    let mut any = false;
+    let mut add = |p: [f64; 2]| {
+        any = true;
+        b = [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])];
+    };
+    for s in &path.segments {
+        match s {
+            PathSeg::MoveTo(p) | PathSeg::LineTo(p) => add(*p),
+            PathSeg::CurveTo(a, c, d) => {
+                add(*a);
+                add(*c);
+                add(*d);
+            }
+            PathSeg::Close => {}
+        }
+    }
+    any.then_some(b)
+}
+
+fn group_bbox(paths: &[VectorPath]) -> Option<[f64; 4]> {
+    let mut b = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
+    let mut any = false;
+    for p in paths {
+        if let Some(pb) = path_bbox(p) {
+            any = true;
+            b = [b[0].min(pb[0]), b[1].min(pb[1]), b[2].max(pb[2]), b[3].max(pb[3])];
+        }
+    }
+    any.then_some(b)
+}
+
+fn has_resize_box(state: &VectorEditState) -> bool {
+    state.selected.is_some_and(|i| i < state.paths.len()) || (state.selected.is_none() && state.paths.len() > 1)
+}
+
+fn active_bbox(state: &VectorEditState) -> Option<(Option<usize>, [f64; 4])> {
+    if let Some(pi) = state.selected {
+        Some((Some(pi), state.paths.get(pi).and_then(path_bbox)?))
+    } else if state.paths.len() > 1 {
+        Some((None, group_bbox(&state.paths)?))
+    } else {
+        None
+    }
+}
+
+/// Returns `(anchor, sx, sy)` in user space for an 8-handle drag (`hx, hy` in `-1..=1`).
+/// Corners scale proportionally unless `shift` is held; side midpoints stretch a single axis.
+fn resize_factors_8(bbox: [f64; 4], hx: i8, hy: i8, cur: [f64; 2], shift: bool) -> ([f64; 2], f64, f64) {
+    let anchor = [
+        if hx < 0 { bbox[2] } else if hx > 0 { bbox[0] } else { (bbox[0] + bbox[2]) * 0.5 },
+        if hy < 0 { bbox[3] } else if hy > 0 { bbox[1] } else { (bbox[1] + bbox[3]) * 0.5 },
+    ];
+    let orig_dx = if hx < 0 { bbox[0] - bbox[2] } else if hx > 0 { bbox[2] - bbox[0] } else { 0.0 };
+    let orig_dy = if hy < 0 { bbox[1] - bbox[3] } else if hy > 0 { bbox[3] - bbox[1] } else { 0.0 };
+    let rx = if hx != 0 && orig_dx.abs() > 1e-6 { ((cur[0] - anchor[0]) / orig_dx).max(0.02) } else { 1.0 };
+    let ry = if hy != 0 && orig_dy.abs() > 1e-6 { ((cur[1] - anchor[1]) / orig_dy).max(0.02) } else { 1.0 };
+    if hx != 0 && hy != 0 && !shift {
+        let s = rx.max(ry);
+        (anchor, s, s)
+    } else {
+        (anchor, rx, ry)
+    }
+}
+
+fn map_segments(segments: &[PathSeg], f: impl Fn([f64; 2]) -> [f64; 2]) -> Vec<PathSeg> {
+    segments
+        .iter()
+        .map(|s| match s {
+            PathSeg::MoveTo(p) => PathSeg::MoveTo(f(*p)),
+            PathSeg::LineTo(p) => PathSeg::LineTo(f(*p)),
+            PathSeg::CurveTo(a, b, c) => PathSeg::CurveTo(f(*a), f(*b), f(*c)),
+            PathSeg::Close => PathSeg::Close,
+        })
+        .collect()
+}
+
 /// The point of the picked-up paths under `p` on `page`: the hit test of this tool, for the
-/// cursor and for the press. The nearest point within reach; the selected path's points win ties
-/// with the others.
+/// cursor and for the press. Priority: 8 resize handles -> `VectorNode` -> `VectorBody`.
 pub(crate) fn hit(xf: &PageXform, info: &DocInfo, page: usize, view: &DocView, p: Pos2) -> Option<Hit> {
     let state = view.vector_edit.as_ref().filter(|s| s.page == page)?;
     if !xf.rect.contains(p) {
         return None;
+    }
+    if has_resize_box(state)
+        && let Some((target, bbox)) = active_bbox(state)
+    {
+        let rect = Rect::from_two_pos(to_screen(xf, info, page, [bbox[0], bbox[1]]), to_screen(xf, info, page, [bbox[2], bbox[3]]));
+        for (hx, hy) in HANDLES {
+            if handle_pos(rect, (hx, hy)).distance(p) <= GRAB {
+                return Some(Hit::new(Owner::VectorResize { path: target, hx, hy }, Layer::Handle, resize_cursor(hx, hy)));
+            }
+        }
     }
     let mut best: Option<(f32, usize, usize, VectorHandle)> = None;
     for (pi, path) in state.paths.iter().enumerate() {
@@ -209,7 +330,27 @@ pub(crate) fn hit(xf: &PageXform, info: &DocInfo, page: usize, view: &DocView, p
         let runs = outline(xf, info, page, frame);
         let on_edge = runs.iter().flat_map(|run| run.windows(2).map(|w| distance_to_segment(p, w[0], w[1]))).fold(f32::INFINITY, f32::min) <= PICK;
         if on_edge || runs.iter().any(|run| inside_polygon(run, p)) {
-            return Some(Hit::new(Owner::VectorBody { path: fi }, Layer::Handle, egui::CursorIcon::Move));
+            return Some(Hit::new(Owner::VectorBody { path: Some(fi) }, Layer::Handle, egui::CursorIcon::Move));
+        }
+    }
+    // Selected shape body.
+    if let Some(pi) = state.selected
+        && let Some(path) = state.paths.get(pi)
+    {
+        let runs = outline(xf, info, page, path);
+        let on_edge = runs.iter().flat_map(|run| run.windows(2).map(|w| distance_to_segment(p, w[0], w[1]))).fold(f32::INFINITY, f32::min) <= PICK;
+        if on_edge || runs.iter().any(|run| inside_polygon(run, p)) {
+            return Some(Hit::new(Owner::VectorBody { path: Some(pi) }, Layer::Handle, egui::CursorIcon::Move));
+        }
+    }
+    // Group box when unselected and multiple paths are picked up.
+    if state.selected.is_none()
+        && state.paths.len() > 1
+        && let Some(bbox) = group_bbox(&state.paths)
+    {
+        let rect = Rect::from_two_pos(to_screen(xf, info, page, [bbox[0], bbox[1]]), to_screen(xf, info, page, [bbox[2], bbox[3]]));
+        if rect.expand(PICK).contains(p) {
+            return Some(Hit::new(Owner::VectorBody { path: None }, Layer::Handle, egui::CursorIcon::Move));
         }
     }
     None
@@ -280,7 +421,7 @@ pub(crate) struct PageRef<'a> {
 }
 
 /// Start the drag a press began: a point of a path, a new corner on a leader line, or a callout's frame.
-fn begin_drag(state: &mut VectorEditState, owner: Owner, at: Option<[f64; 2]>) {
+fn begin_drag(state: &mut VectorEditState, owner: Owner, xf: &PageXform, info: &DocInfo, page: usize, at: Option<[f64; 2]>) {
     match owner {
         Owner::VectorNode { path, seg, handle } => {
             state.selected = Some(path);
@@ -298,10 +439,33 @@ fn begin_drag(state: &mut VectorEditState, owner: Owner, at: Option<[f64; 2]>) {
         }
         Owner::VectorBody { path } => {
             if let Some(origin) = at {
-                state.selected = Some(path);
-                state.snapshot = callout::snapshot(&state.paths, &state.connectors_on(path), true);
-                state.body = Some(BodyGrab { frame: path, origin });
+                if let Some(pi) = path {
+                    state.selected = Some(pi);
+                    let conns = state.connectors_on(pi);
+                    state.snapshot = if conns.is_empty() {
+                        state.paths.get(pi).map(|p| vec![(pi, p.clone())]).unwrap_or_default()
+                    } else {
+                        callout::snapshot(&state.paths, &conns, true)
+                    };
+                } else {
+                    state.snapshot = state.paths.iter().enumerate().map(|(i, p)| (i, p.clone())).collect();
+                }
+                state.body = Some(BodyGrab { path, origin });
             }
+        }
+        Owner::VectorResize { path, hx, hy } => {
+            let Some((_, bbox)) = active_bbox(state) else { return };
+            let rect = Rect::from_two_pos(to_screen(xf, info, page, [bbox[0], bbox[1]]), to_screen(xf, info, page, [bbox[2], bbox[3]]));
+            let Some(hp) = to_user(xf, info, page, handle_pos(rect, (hx, hy))) else { return };
+            let (cx, cy) = ((bbox[0] + bbox[2]) * 0.5, (bbox[1] + bbox[3]) * 0.5);
+            let eps = 1e-4;
+            let ux = if (hp[0] - cx).abs() <= eps { 0 } else if hp[0] < cx { -1 } else { 1 };
+            let uy = if (hp[1] - cy).abs() <= eps { 0 } else if hp[1] < cy { -1 } else { 1 };
+            state.snapshot = match path {
+                Some(pi) => state.paths.get(pi).map(|p| vec![(pi, p.clone())]).unwrap_or_default(),
+                None => state.paths.iter().enumerate().map(|(i, p)| (i, p.clone())).collect(),
+            };
+            state.resize = Some(ResizeGrab { path, ux, uy, bbox });
         }
         _ => {}
     }
@@ -323,7 +487,7 @@ pub(crate) fn page_input(resp: &egui::Response, ptr: &PagePointer, at: PageRef<'
         && let PagePress::Mine(owner) = press
         && let Some(state) = view.vector_edit.as_mut().filter(|s| s.page == page)
     {
-        begin_drag(state, owner, ptr.origin.or(pointer).and_then(|p| to_user(xf, info, page, p)));
+        begin_drag(state, owner, xf, info, page, ptr.origin.or(pointer).and_then(|p| to_user(xf, info, page, p)));
     }
     // A click on a path (not on one of its points) selects it, on nothing clears the selection.
     if resp.clicked()
@@ -332,7 +496,7 @@ pub(crate) fn page_input(resp: &egui::Response, ptr: &PagePointer, at: PageRef<'
     {
         match press {
             PagePress::Free => state.selected = path_at(xf, info, page, state, p),
-            PagePress::Mine(Owner::VectorBody { path }) => state.selected = Some(path),
+            PagePress::Mine(Owner::VectorBody { path }) => state.selected = path.or_else(|| path_at(xf, info, page, state, p)),
             PagePress::Mine(_) | PagePress::Elsewhere => {}
         }
     }
@@ -352,13 +516,36 @@ pub(crate) fn page_input(resp: &egui::Response, ptr: &PagePointer, at: PageRef<'
     }
     let Some(state) = view.vector_edit.as_mut().filter(|s| s.page == page) else { return };
     let mut commit: Option<Vec<VectorPatch>> = None;
-    if let Some(body) = state.body {
-        // A callout's frame: it follows the pointer and its leader lines follow it.
+    if let Some(resize) = state.resize {
+        view.cursor.claim(Layer::Drag, egui::CursorIcon::Grabbing);
+        if let Some(cur) = pointer.and_then(|at| to_user(xf, info, page, at)) {
+            let (anchor, sx, sy) = resize_factors_8(resize.bbox, resize.ux, resize.uy, cur, ptr.modifiers.shift);
+            for (i, orig) in &state.snapshot {
+                if let Some(p) = state.paths.get_mut(*i) {
+                    p.segments = map_segments(&orig.segments, |q| [anchor[0] + (q[0] - anchor[0]) * sx, anchor[1] + (q[1] - anchor[1]) * sy]);
+                }
+            }
+        }
+        if resp.drag_stopped() || !ptr.primary_down {
+            state.resize = None;
+            commit = Some(callout::patches(&state.paths, &state.snapshot));
+            state.snapshot.clear();
+        }
+    } else if let Some(body) = state.body {
         view.cursor.claim(Layer::Drag, egui::CursorIcon::Move);
         if let Some(cur) = pointer.and_then(|at| to_user(xf, info, page, at)) {
             let delta = [cur[0] - body.origin[0], cur[1] - body.origin[1]];
-            for c in state.connectors_on(body.frame) {
-                callout::move_frame(&mut state.paths, &state.snapshot, &c, delta);
+            let conns = body.path.map(|pi| state.connectors_on(pi)).unwrap_or_default();
+            if !conns.is_empty() {
+                for c in conns {
+                    callout::move_frame(&mut state.paths, &state.snapshot, &c, delta);
+                }
+            } else {
+                for (i, orig) in &state.snapshot {
+                    if let Some(p) = state.paths.get_mut(*i) {
+                        p.segments = map_segments(&orig.segments, |q| [q[0] + delta[0], q[1] + delta[1]]);
+                    }
+                }
             }
         }
         if resp.drag_stopped() || !ptr.primary_down {
@@ -386,12 +573,7 @@ pub(crate) fn page_input(resp: &egui::Response, ptr: &PagePointer, at: PageRef<'
                 target = pt;
             } else if shift && let Some(path) = state.paths.get(pi) {
                 // From the neighbouring point: the one before in the path, else the one after.
-                let neighbour = si
-                    .checked_sub(1)
-                    .and_then(|j| path.segments.get(j))
-                    .and_then(|s| point_of(s, VectorHandle::Endpoint))
-                    .or_else(|| path.segments.get(si + 1).and_then(|s| point_of(s, VectorHandle::Endpoint)));
-                if let Some(from) = neighbour {
+                if let Some(from) = neighbour_endpoint(path, si) {
                     target = snap_angle(from, target);
                 }
             }
@@ -420,6 +602,27 @@ pub(crate) fn page_input(resp: &egui::Response, ptr: &PagePointer, at: PageRef<'
     if let Some(patches) = commit.filter(|p| !p.is_empty()) {
         view.pending_edit = Some(Edit::EditVectors { page, edits: VectorEdits { patches, ..Default::default() } });
     }
+}
+
+fn neighbour_endpoint(path: &VectorPath, si: usize) -> Option<[f64; 2]> {
+    si.checked_sub(1)
+        .and_then(|j| path.segments.get(j))
+        .and_then(|s| point_of(s, VectorHandle::Endpoint))
+        .or_else(|| path.segments.get(si + 1).and_then(|s| point_of(s, VectorHandle::Endpoint)))
+}
+
+fn paint_angle_badge(painter: &egui::Painter, at: Pos2, from: [f64; 2], to: [f64; 2]) {
+    let (dx, dy) = (to[0] - from[0], to[1] - from[1]);
+    if dx.hypot(dy) <= 1e-6 {
+        return;
+    }
+    let deg = dy.atan2(dx).to_degrees();
+    let text = format!("{deg:.1}°");
+    let galley = painter.layout_no_wrap(text, crate::theme::regular(11.0), Color32::WHITE);
+    let pos = at + egui::vec2(10.0, -galley.size().y - 8.0);
+    let bg = Rect::from_min_size(pos, galley.size()).expand2(egui::vec2(5.0, 2.0));
+    painter.rect_filled(bg, 3.0, Color32::from_black_alpha(200));
+    painter.galley(pos, galley, Color32::WHITE);
 }
 
 /// The region rectangle, every picked-up path and its points; the selected path is bold, its curve
@@ -470,6 +673,29 @@ pub(crate) fn paint(painter: &egui::Painter, xf: &PageXform, info: &DocInfo, pag
             }
         }
     }
+    if has_resize_box(state)
+        && let Some((_, bbox)) = active_bbox(state)
+    {
+        let r = Rect::from_two_pos(to_screen(xf, info, page, [bbox[0], bbox[1]]), to_screen(xf, info, page, [bbox[2], bbox[3]]));
+        painter.extend(Shape::dashed_line(
+            &[r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()],
+            Stroke::new(1.0, BLUE),
+            4.0,
+            3.0,
+        ));
+        for h in HANDLES {
+            let sq = Rect::from_center_size(handle_pos(r, h), egui::vec2(6.0, 6.0));
+            painter.rect_filled(sq, 0.0, Color32::WHITE);
+            painter.rect_stroke(sq, 0.0, Stroke::new(1.2, BLUE), egui::StrokeKind::Middle);
+        }
+    }
+    if let Some((pi, si, VectorHandle::Endpoint)) = state.grab
+        && let Some(path) = state.paths.get(pi)
+        && let Some(to) = path.segments.get(si).and_then(|s| point_of(s, VectorHandle::Endpoint))
+        && let Some(from) = neighbour_endpoint(path, si)
+    {
+        paint_angle_badge(painter, to_screen(xf, info, page, to), from, to);
+    }
 }
 
 /// Delete removes the selected path, Escape puts the picked-up paths away. Keys come through
@@ -496,7 +722,7 @@ pub(crate) fn keys(ctx: &egui::Context, keys: PageKeys, view: &mut DocView) {
 /// drop the selection that no longer exists. `read` is the document's answer for `page`/`region`.
 pub(crate) fn refresh(view: &mut DocView, generation: u64, read: impl FnOnce(usize, [f64; 4]) -> Option<Vec<VectorPath>>) {
     let Some(state) = view.vector_edit.as_mut() else { return };
-    if state.generation == generation || state.grab.is_some() {
+    if state.generation == generation || state.grab.is_some() || state.body.is_some() || state.resize.is_some() {
         return;
     }
     let selected_id = state.selected.and_then(|i| state.paths.get(i)).map(|p| p.id);
@@ -508,18 +734,17 @@ pub(crate) fn refresh(view: &mut DocView, generation: u64, read: impl FnOnce(usi
     state.generation = generation;
 }
 
+fn overlaps(a: [f64; 4], b: [f64; 4]) -> bool {
+    a[0] <= b[2] && a[2] >= b[0] && a[1] <= b[3] && a[3] >= b[1]
+}
+
 impl crate::PdfCraftApp {
-    /// A rectangle dragged with the vector tool: pick up the line art inside it. A click on a page
-    /// with nothing picked up picks up the lines right under it (single-click select); with
-    /// paths picked up, a click only selects one of them (`page_input`). More than 100 paths in
-    /// the rectangle are refused with a message.
+    /// A rectangle dragged with the vector tool: pick up the line art inside it, or click to
+    /// pick/deselect without Esc.
     pub(crate) fn finish_vector_region(&mut self, index: usize, done: crate::zoom_snap::Marquee) {
         let (page, _, v) = done;
         let click = v[2] - v[0] < 2.0 || v[3] - v[1] < 2.0;
         let Some(view) = self.views.get(index) else { return };
-        if click && view.vector_edit.as_ref().is_some_and(|s| s.page == page) {
-            return;
-        }
         let id = view.id;
         let (region, read, generation) = {
             let Some(doc) = self.session.get(id).filter(|d| d.allows_modification()) else { return };
@@ -532,10 +757,21 @@ impl crate::PdfCraftApp {
             };
             let (a, b) = (info.view_to_user(v[0], v[1]), info.view_to_user(v[2], v[3]));
             let region = [a[0].min(b[0]), a[1].min(b[1]), a[0].max(b[0]), a[1].max(b[1])].map(f64::from);
+            if click
+                && let Some(s) = view.vector_edit.as_ref().filter(|s| s.page == page)
+                && (s.paths.iter().any(|p| path_bbox(p).is_some_and(|b| overlaps(b, region)))
+                    || active_bbox(s).is_some_and(|(_, b)| overlaps(b, region)))
+            {
+                return;
+            }
             (region, doc.vector_paths_in_region(page, region), doc.edit_generation())
         };
         match read {
-            Ok(paths) if click && paths.is_empty() => {}
+            Ok(paths) if paths.is_empty() => {
+                if let Some(view) = self.views.get_mut(index) {
+                    view.vector_edit = None;
+                }
+            }
             Ok(paths) => {
                 let mut state = VectorEditState::new(page, region, paths, generation);
                 if click {
@@ -615,5 +851,55 @@ mod tests {
         assert!((distance_to_segment(Pos2::new(5.0, 3.0), a, b) - 3.0).abs() < 1e-6);
         assert!((distance_to_segment(Pos2::new(-4.0, 3.0), a, b) - 5.0).abs() < 1e-6);
         assert!((distance_to_segment(Pos2::new(1.0, 1.0), a, a) - 2.0_f32.sqrt()).abs() < 1e-6);
+    }
+
+    fn line_path(id: usize, a: [f64; 2], b: [f64; 2]) -> VectorPath {
+        VectorPath {
+            id,
+            span: [0, 1],
+            ctm: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            paint_op: "S".into(),
+            segments: vec![PathSeg::MoveTo(a), PathSeg::LineTo(b)],
+            bbox: [a[0].min(b[0]), a[1].min(b[1]), a[0].max(b[0]), a[1].max(b[1])],
+            stroke_width: 1.0,
+            color: [0.0; 3],
+            closed: false,
+        }
+    }
+
+    #[test]
+    fn group_bbox_and_resize_box_eligibility() {
+        let p0 = line_path(0, [10.0, 20.0], [30.0, 40.0]);
+        let p1 = line_path(1, [50.0, 10.0], [80.0, 60.0]);
+        assert_eq!(group_bbox(&[p0.clone(), p1.clone()]), Some([10.0, 10.0, 80.0, 60.0]));
+
+        let mut single = VectorEditState::new(0, [0.0; 4], vec![p0.clone()], 1);
+        assert!(!has_resize_box(&single), "single unselected path has no resize box");
+        single.selected = Some(0);
+        assert!(has_resize_box(&single), "single selected path has resize box");
+
+        let mut multi = VectorEditState::new(0, [0.0; 4], vec![p0, p1], 1);
+        assert!(has_resize_box(&multi), "unselected multi-path group has resize box");
+        multi.selected = Some(1);
+        assert!(has_resize_box(&multi));
+    }
+
+    #[test]
+    fn resize_factors_8_handles_corners_and_midpoints() {
+        let bbox = [10.0, 20.0, 30.0, 40.0];
+        let (anchor, sx, sy) = resize_factors_8(bbox, 1, 1, [50.0, 50.0], false);
+        assert_eq!(anchor, [10.0, 20.0]);
+        assert!((sx - 2.0).abs() < 1e-9 && (sy - 2.0).abs() < 1e-9, "proportional corner");
+
+        let (_, sx, sy) = resize_factors_8(bbox, 1, 1, [50.0, 50.0], true);
+        assert!((sx - 2.0).abs() < 1e-9 && (sy - 1.5).abs() < 1e-9, "shift unlocks corner");
+
+        let (anchor_top, sx, sy) = resize_factors_8(bbox, 0, 1, [25.0, 60.0], false);
+        assert_eq!(anchor_top, [20.0, 20.0]);
+        assert!((sx - 1.0).abs() < 1e-9 && (sy - 2.0).abs() < 1e-9, "vertical midpoint");
+
+        let (anchor_left, sx, sy) = resize_factors_8(bbox, -1, 0, [0.0, 30.0], false);
+        assert_eq!(anchor_left, [30.0, 30.0]);
+        assert!((sx - 1.5).abs() < 1e-9 && (sy - 1.0).abs() < 1e-9, "horizontal midpoint");
     }
 }

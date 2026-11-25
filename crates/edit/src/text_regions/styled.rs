@@ -38,13 +38,33 @@ struct FontResolver<'a> {
 impl FontResolver<'_> {
     fn encodable_font(&mut self, source: &TextLine, text: &str, requested: Option<&str>) -> Result<Option<String>, EditError> {
         if let Some(resource) = requested {
-            if !self.metrics.get(resource).is_some_and(|metrics| source_encodes(metrics, text)) {
-                return Err(EditError::Invalid(format!(
-                    "the selected font resource {resource} cannot show U+{:04X}",
-                    text.chars().next().map_or(0, u32::from)
-                )));
+            if let Some(family) = resource.strip_prefix("builtin:company:") {
+                let face = pdfcraft_fonts::company_font(family, source.bold)
+                    .ok_or_else(|| EditError::Invalid(format!("the company font {family} is not available")))?;
+                if !pdfcraft_fonts::embedding::covers_with_outlines(face.bytes, text) {
+                    return Err(EditError::Invalid(format!(
+                        "{} cannot show U+{:04X}",
+                        face.family,
+                        text.chars().next().map_or(0, u32::from)
+                    )));
+                }
+                return self
+                    .embed_face(format!("company:{}:{}", face.family, face.style), face.bytes, face.family, "the company font could not be loaded")
+                    .map(Some);
             }
-            return Ok(Some(resource.to_owned()));
+            if self.metrics.get(resource).is_some_and(|metrics| source_encodes(metrics, text)) {
+                return Ok(Some(resource.to_owned()));
+            }
+            let base_font = self.metrics.get(resource).map_or(source.base_font.as_str(), |m| m.base_font.as_str());
+            if let Some(face) =
+                pdfcraft_fonts::embedding::matching_faces(base_font).into_iter().find(|face| pdfcraft_fonts::embedding::covers(face.bytes, text))
+            {
+                return self.embed_face(face.name(), face.bytes, face.family, "the full source font could not be loaded").map(Some);
+            }
+            return Err(EditError::Invalid(format!(
+                "the selected font resource {resource} cannot show U+{:04X}",
+                text.chars().next().map_or(0, u32::from)
+            )));
         }
         if self.metrics.get(&source.font).is_some_and(|metrics| source_encodes(metrics, text)) {
             return Ok(Some(source.font.clone()));
@@ -272,6 +292,17 @@ impl CharacterPreparation<'_> {
                     name.clone()
                 } else if let Some(name) = resolver.encodable_font(source, &text, requested)? {
                     name
+                } else if (ch.is_ascii() || matches!(u32::from(ch), 0x0e00..=0x0e7f))
+                    && !pdfcraft_fonts::embedding::matching_faces(&source.base_font).is_empty()
+                    && let Some(face) = pdfcraft_fonts::embedding::fallback_company_font(&source.base_font, source.bold, &text)
+                {
+                    substituted = Some(face.family.to_owned());
+                    resolver.embed_face(
+                        format!("company-fallback:{}", face.name()),
+                        face.bytes,
+                        face.family,
+                        "the fallback company font could not be loaded",
+                    )?
                 } else if needs_type3(&text) {
                     fallback.prepare(source, ch, &text, chars.len())?
                 } else {

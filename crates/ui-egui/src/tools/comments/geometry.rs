@@ -1,5 +1,5 @@
 use super::state::PageCx;
-use super::{Annotation, DocInfo, PageInfo, PageText, Pos2, QuickTool, Rect, pos2, vec2};
+use super::{Annotation, CommentTool, DocInfo, PageInfo, PageText, Pos2, QuickTool, Rect, pos2, vec2};
 
 pub(super) fn is_markup(subtype: &str) -> bool {
     matches!(subtype, "Highlight" | "Underline" | "StrikeOut" | "Squiggly")
@@ -82,7 +82,7 @@ pub(super) fn reshape_for(a: &Annotation, points: &[[f64; 2]], i: usize, to: [f6
 /// The drawing tools draw from where they are pressed, so a new line starts at the end of the
 /// one just drawn rather than dragging it.
 pub(super) fn reaches_points(tool: QuickTool) -> bool {
-    !matches!(tool, QuickTool::Comment(t) if t.draws() || t.clicks_points())
+    !matches!(tool, QuickTool::Comment(t) if (t.draws() && !matches!(t, CommentTool::Line | CommentTool::Arrow)) || t.clicks_points())
 }
 
 /// The point of `a` (an end or a corner) whose handle is at `p` on screen.

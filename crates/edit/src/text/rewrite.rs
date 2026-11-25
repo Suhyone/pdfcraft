@@ -356,10 +356,11 @@ fn choose_rewrite_path(
         return Err(EditError::Invalid("formatting part of turned text, or choosing a document font for it, isn't supported yet".into()));
     }
     let visual_indic = members.iter().any(|line| line.visual_order);
+    let has_matching_face = !pdfcraft_fonts::embedding::matching_faces(&block.base_font).is_empty();
     let has_special_text = text.is_some_and(|draft| {
         draft.contains(row_break)
             || pdfcraft_fonts::source_shaping::required(draft)
-            || !pdfcraft_fonts::embedding::matching_faces(&block.base_font).is_empty()
+            || has_matching_face
     });
     let has_multiple_runs = block.rows.iter().any(|row| row.len() > 1)
         || members.iter().any(|line| line.font != first.font || line.size != first.size || line.color != first.color);
@@ -371,7 +372,7 @@ fn choose_rewrite_path(
         use_styled_path: upright
             && !hebrew
             && !visual_indic
-            && (explicit_styled_text || (source_requires_styled_path && style.family.is_none() && style.bold.is_none())),
+            && (explicit_styled_text || (source_requires_styled_path && style.family.is_none() && (style.bold.is_none() || has_matching_face))),
     })
 }
 

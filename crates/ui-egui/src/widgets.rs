@@ -123,28 +123,46 @@ pub(crate) fn paint_left(ui: &egui::Ui, pos: egui::Pos2, text: &str, font: egui:
     ui.painter().with_clip_rect(clip).text(pos, Align2::LEFT_CENTER, shown, font, color);
 }
 
-/// A mode-bar tab: text with an underline when active.
+fn mode_tab_icon(label: &str) -> Option<(&'static str, Color32)> {
+    if label == tl!("All tools") || label == "All tools" {
+        Some(("layout-grid", Color32::from_rgb(0x25, 0x63, 0xEB)))
+    } else if label == tl!("Edit") || label == "Edit" {
+        Some(("pencil", Color32::from_rgb(0x16, 0xA3, 0x4A)))
+    } else if label == tl!("Convert") || label == "Convert" {
+        Some(("arrow-left-right", Color32::from_rgb(0xEA, 0x58, 0x0C)))
+    } else if label == tl!("E-Sign") || label == "E-Sign" {
+        Some(("signature", Color32::from_rgb(0x93, 0x33, 0xEA)))
+    } else {
+        None
+    }
+}
+
+/// A mode-bar tab: pill-style with an optional coloured icon.
 pub fn mode_tab(ui: &mut egui::Ui, label: &str, active: bool) -> Response {
     let t = Tokens::get(ui.ctx());
     let font = if active { theme::semibold(13.5) } else { theme::medium(13.5) };
     let w = ui.fonts_mut(|f| f.layout_no_wrap(label.to_owned(), font.clone(), t.text).size().x);
+    let icon = mode_tab_icon(label);
+    let pad = if icon.is_some() { 44.0 } else { 22.0 };
     // Keep in step with `mode_tab_width`.
-    let (rect, resp) = ui.allocate_exact_size(vec2(w + 22.0, 48.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(vec2(w + pad, 48.0), Sense::click());
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), active, label));
     let press = theme::Press::track(ui, &resp);
-    let well = rect.shrink2(vec2(2.0, 9.0));
+    let pill = rect.shrink2(vec2(2.0, 9.0));
     if active {
-        if press.down > 0.01 {
-            ui.painter().rect_filled(well, CornerRadius::same(6), t.pressed.gamma_multiply(press.down));
-        }
+        let fill = if press.down > 0.01 { t.pressed.gamma_multiply(press.down) } else { t.accent_soft };
+        ui.painter().rect(pill, CornerRadius::same(15), fill, Stroke::new(1.0, t.accent.gamma_multiply(0.55)), egui::StrokeKind::Inside);
     } else {
-        press.wash(ui, well, 6, false);
+        press.wash(ui, pill, 15, false);
     }
     let body = rect.translate(press.offset());
-    ui.painter().text(body.center(), Align2::CENTER_CENTER, label, font, if active { t.text } else { t.text_muted });
-    if active {
-        let r = Rect::from_min_max(rect.left_bottom() + vec2(10.0, -2.0), rect.right_bottom() - vec2(10.0, 0.0));
-        ui.painter().rect_filled(r, CornerRadius { nw: 1, ne: 1, sw: 0, se: 0 }, t.accent);
+    let text_color = if active { t.text } else { t.text_muted };
+    if let Some((icon_name, icon_color)) = icon {
+        let icon_rect = Rect::from_min_size(egui::pos2(body.left() + 12.0, body.center().y - 8.0), vec2(16.0, 16.0));
+        icons::paint(ui, icon_rect, icon_name, 15.0, icon_color);
+        ui.painter().text(egui::pos2(body.left() + 33.0, body.center().y), Align2::LEFT_CENTER, label, font, text_color);
+    } else {
+        ui.painter().text(body.center(), Align2::CENTER_CENTER, label, font, text_color);
     }
     theme::hand(resp)
 }
@@ -152,7 +170,8 @@ pub fn mode_tab(ui: &mut egui::Ui, label: &str, active: bool) -> Response {
 /// Width [`mode_tab`] takes for `label` (the semibold, active, form is the widest).
 pub fn mode_tab_width(ui: &egui::Ui, label: &str) -> f32 {
     let t = Tokens::get(ui.ctx());
-    ui.fonts_mut(|f| f.layout_no_wrap(label.to_owned(), theme::semibold(13.5), t.text).size().x) + 22.0
+    let pad = if mode_tab_icon(label).is_some() { 44.0 } else { 22.0 };
+    ui.fonts_mut(|f| f.layout_no_wrap(label.to_owned(), theme::semibold(13.5), t.text).size().x) + pad
 }
 
 /// Rounded pill button; `primary` fills with the accent.

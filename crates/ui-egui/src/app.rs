@@ -181,6 +181,9 @@ impl PdfCraftApp {
             reveal_errors: Default::default(),
             pinned_tools: Vec::new(),
             pin_tool_search: String::new(),
+            custom_shortcuts: panels::tools::default_shortcuts(),
+            customizing_shortcuts: false,
+            company_sign: fill_sign::CompanySignState::default(),
             toast: None,
             toast_script: None,
             script_messages: std::collections::VecDeque::new(),
@@ -595,6 +598,8 @@ impl PdfCraftApp {
         self.poll_script_dialog(ctx);
         #[cfg(not(target_arch = "wasm32"))]
         self.window_state.repair(ctx);
+        #[cfg(target_arch = "wasm32")]
+        fill_sign::poll_company_sign_from_storage(self);
         self.dialog_epoch();
         // Notices raised outside `ui` (opened files, OS events, the control channel) translate too.
         let lang = i18n::Lang::from_pref(&self.language);
@@ -876,6 +881,13 @@ impl PdfCraftApp {
         let hidden = self.hidden_interface();
         if !hidden.mode_bar(self.native_menu.is_some()) {
             chrome::mode_bar(self, ui);
+        }
+        let show_ribbon = !hidden.toolbar
+            && self.active.is_some()
+            && (matches!(self.quick_tool, QuickTool::EditText | QuickTool::AddText)
+                || self.active.and_then(|i| self.views.get(i)).is_some_and(|v| v.line_editor.is_some() || v.content.draft.is_some()));
+        if show_ribbon {
+            chrome::format_ribbon(self, ui);
         }
         // Another mode or the Home tab puts the OCR Verify screen away, as Exit does; Correct
         // recognized text brings it back with its review as it was.

@@ -239,6 +239,12 @@ impl LineEditor {
     /// What Format text's font list shows: the chosen page font, a standard family picked
     /// instead, or the paragraph's own font (its `/BaseFont` without the subset tag).
     pub(crate) fn font_shown(&self, sources: &[(String, String)]) -> String {
+        if let Some(id) = self.font_resource.as_deref().and_then(|r| r.strip_prefix("builtin:company:")) {
+            return pdfcraft_engine::COMPANY_FAMILIES
+                .iter()
+                .find(|&&(k, _)| k == id)
+                .map_or_else(|| id.to_string(), |&(_, label)| label.to_string());
+        }
         if let Some(face) = self.font_resource.as_ref().and_then(|r| sources.iter().find(|(res, _)| res == r)).map(|(_, face)| face) {
             return face.clone();
         }
@@ -258,6 +264,12 @@ impl LineEditor {
         self.family_chosen = false;
     }
 
+    /// A page or built-in font resource picked from the font list.
+    pub(crate) fn choose_resource(&mut self, resource: String) {
+        self.font_resource = Some(resource);
+        self.family_chosen = false;
+    }
+
     /// A standard family picked from the font list, replacing the paragraph's font even when it
     /// is the family the paragraph's font name reads as.
     pub(crate) fn choose_family(&mut self, family: pdfcraft_engine::FontFamily) {
@@ -272,7 +284,12 @@ impl LineEditor {
 
     /// Whether the paragraph with `text` in it differs from what was opened.
     fn changes_with(&self, text: &str) -> bool {
-        text != self.original || self.look != self.look0 || self.extras != self.extras0 || self.family_chosen || self.size_chosen
+        text != self.original
+            || self.look != self.look0
+            || self.extras != self.extras0
+            || self.family_chosen
+            || self.size_chosen
+            || self.font_resource.is_some()
     }
 
     /// Extra width permitted by the editor. Source containers now remain fixed.
@@ -413,7 +430,22 @@ impl LineEditor {
             }
             let look = look_of_line(l);
             let lower = name.to_ascii_lowercase();
-            if ["times", "serif", "roman", "courier", "helvetica", "arial"].iter().any(|s| lower.contains(s)) {
+            if matches!(
+                lower.as_str(),
+                "times"
+                    | "times-roman"
+                    | "times-bold"
+                    | "times-italic"
+                    | "times-bolditalic"
+                    | "courier"
+                    | "courier-bold"
+                    | "courier-oblique"
+                    | "courier-boldoblique"
+                    | "helvetica"
+                    | "helvetica-bold"
+                    | "helvetica-oblique"
+                    | "helvetica-boldoblique"
+            ) {
                 return look.family.label().to_string();
             }
             if name.is_empty() { tl!("Keep source fonts").to_string() } else { name.to_string() }
@@ -1021,7 +1053,7 @@ pub(crate) fn overlay(ctx: &egui::Context, keys: PageKeys, view: &mut DocView, i
                     if background_ready {
                         reveal = true;
                     } else {
-                        ui.painter().set(cover, egui::Shape::rect_filled(ed.rect.expand(1.0).union(output.response.rect), CornerRadius::ZERO, fill));
+                        ui.painter().set(cover, egui::Shape::rect_filled(ed.rect.shrink(0.5), CornerRadius::ZERO, fill));
                     }
                 }
                 look = Some((Arc::clone(&output.galley), output.galley_pos));

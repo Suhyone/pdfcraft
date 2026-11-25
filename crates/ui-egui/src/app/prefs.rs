@@ -175,6 +175,8 @@ impl PdfCraftApp {
         v["fill_text_color"] = serde_json::json!(self.fill_text_color);
         v["redact_prefs"] = self.redact_defaults.to_json();
         v["pinned_tools"] = serde_json::json!(self.pinned_tools);
+        v["custom_shortcuts"] = serde_json::json!(self.custom_shortcuts);
+        v["company_sign"] = serde_json::json!(self.company_sign);
         // Set outside json! above, which is at serde_json's macro recursion limit.
         v["hide_empty_highlight_hover"] = serde_json::Value::Bool(self.comment_prefs.hide_empty_highlight_hover);
         // The Print dialog's own paper sizes (print.page-setup).
@@ -565,6 +567,25 @@ impl PdfCraftApp {
         }
         self.custom_stamps = stamps_ui::decode(&v["custom_stamps"]);
         self.custom_actions = actions_ui::decode(&v["actions"]);
+        if let Some(arr) = v["custom_shortcuts"].as_array() {
+            let valid: Vec<String> = arr.iter().filter_map(|x| x.as_str()).filter(|id| crate::panels::tools::is_valid_shortcut(id)).map(str::to_string).collect();
+            if !valid.is_empty() {
+                self.custom_shortcuts = valid;
+            }
+        }
+        if let Ok(cs) = serde_json::from_value::<fill_sign::CompanySignState>(v["company_sign"].clone()) {
+            self.company_sign = cs;
+            if self.company_sign.managed {
+                let pick = if self.company_sign.selected_username.is_empty() {
+                    self.company_sign.login_username.clone()
+                } else {
+                    self.company_sign.selected_username.clone()
+                };
+                if !pick.is_empty() {
+                    fill_sign::select_company_signer(self, &pick);
+                }
+            }
+        }
         if let Some(on) = v["javascript"].as_bool() {
             self.session.set_javascript(on);
         }

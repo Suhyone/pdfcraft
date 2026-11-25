@@ -526,6 +526,12 @@ pub struct PdfCraftApp {
     pub pinned_tools: Vec<String>,
     /// Search query for the Pin a tool selection dialog.
     pub pin_tool_search: String,
+    /// User-ordered shortcut IDs in the All tools sidebar.
+    pub custom_shortcuts: Vec<String>,
+    /// Whether the All tools sidebar is in shortcut customization mode.
+    pub customizing_shortcuts: bool,
+    /// Login-bound company signature state (managed via web host).
+    pub company_sign: fill_sign::CompanySignState,
     pub toast: Option<(String, f64)>,
     /// The form script message the toast shows now, if it shows one: drawn with its title and
     /// icon (#4293).

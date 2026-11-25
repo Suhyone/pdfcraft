@@ -190,6 +190,13 @@ fn paint_points(painter: &egui::Painter, cx: &PageCx<'_>, view: &DocView, a: &An
             line.push(cx.to_screen(pdfcraft_engine::callout_attach(tb, *toward)));
         }
         painter.add(if a.subtype == "Polygon" { egui::Shape::closed_line(line, stroke) } else { egui::Shape::line(line, stroke) });
+        if a.subtype == "Line" && points.len() >= 2 {
+            let tip = match cv.gesture.as_ref() {
+                Some(Gesture::Reshape { point, .. }) if *point == 0 => 0,
+                _ => 1,
+            };
+            paint_angle_badge(painter, screen[tip], points[1 - tip], points[tip]);
+        }
     }
     for c in screen {
         painter.circle(c, 4.5, Color32::WHITE, Stroke::new(1.0, SELECT_BLUE));
@@ -311,6 +318,7 @@ fn paint_draw(painter: &egui::Painter, cx: &PageCx<'_>, tool: &CommentTool, poin
                         painter.line_segment([pts[1], pts[1] + rot(d, a) * s], stroke);
                     }
                 }
+                paint_angle_badge(painter, pts[1], points[0], points[1]);
             }
             CommentTool::Rectangle if pts.len() == 2 => {
                 painter.rect_stroke(Rect::from_two_pos(pts[0], pts[1]), CornerRadius::ZERO, stroke, egui::StrokeKind::Inside);
@@ -342,6 +350,20 @@ fn paint_draw(painter: &egui::Painter, cx: &PageCx<'_>, tool: &CommentTool, poin
             _ => {}
         }
     }
+}
+
+fn paint_angle_badge(painter: &egui::Painter, at: Pos2, from: [f64; 2], to: [f64; 2]) {
+    let (dx, dy) = (to[0] - from[0], to[1] - from[1]);
+    if dx.hypot(dy) <= 1e-6 {
+        return;
+    }
+    let deg = dy.atan2(dx).to_degrees();
+    let text = format!("{deg:.1}°");
+    let galley = painter.layout_no_wrap(text, crate::theme::regular(11.0), Color32::WHITE);
+    let pos = at + vec2(10.0, -galley.size().y - 8.0);
+    let bg = Rect::from_min_size(pos, galley.size()).expand2(vec2(5.0, 2.0));
+    painter.rect_filled(bg, 3.0, Color32::from_black_alpha(200));
+    painter.galley(pos, galley, Color32::WHITE);
 }
 
 /// Whether a click at `p` (on screen) closes the polygon or cloud drawn so far (`points`, user

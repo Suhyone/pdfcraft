@@ -1,10 +1,50 @@
 use super::edit::{actions_menu, edit_panel, stamp_palette};
 use super::{
-    Align2, Availability, Color32, CornerRadius, LeftPanel, PdfCraftApp, Rect, Sense, Stroke, TOOL_GROUPS, Tokens, ToolGroup, catalog, icons, theme,
-    vec2, widgets,
+    Align2, Availability, Color32, CornerRadius, LeftPanel, PdfCraftApp, Rect, Sense, Stroke, Tokens, ToolGroup, catalog, icons, theme, vec2,
+    widgets,
 };
 
-const COLLAPSED_TOOLS: usize = 14;
+pub(crate) enum ShortcutAction {
+    QuickTool(crate::QuickTool),
+    Command(&'static str),
+    Tool(&'static str),
+}
+
+pub(crate) struct ShortcutDef {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub icon: &'static str,
+    pub hue: [u8; 3],
+    pub action: ShortcutAction,
+}
+
+pub(crate) const SHORTCUT_CATALOG: &[ShortcutDef] = &[
+    ShortcutDef { id: "select", label: "Select", icon: "mouse-pointer-2", hue: [0x3B, 0x82, 0xF6], action: ShortcutAction::QuickTool(crate::QuickTool::Select) },
+    ShortcutDef { id: "hand", label: "Hand", icon: "hand", hue: [0x64, 0x74, 0x8B], action: ShortcutAction::QuickTool(crate::QuickTool::Hand) },
+    ShortcutDef { id: "edit-text", label: "Edit Text", icon: "pencil", hue: [0x16, 0xA3, 0x4A], action: ShortcutAction::QuickTool(crate::QuickTool::EditText) },
+    ShortcutDef { id: "add-text", label: "Add Text", icon: "type", hue: [0x0D, 0x94, 0x88], action: ShortcutAction::QuickTool(crate::QuickTool::AddText) },
+    ShortcutDef { id: "vector-edit", label: "Edit Vector Lines", icon: "pen-tool", hue: [0x02, 0x84, 0xC7], action: ShortcutAction::QuickTool(crate::QuickTool::VectorEdit) },
+    ShortcutDef { id: "fill-sign", label: "Fill & Sign", icon: "signature", hue: [0x93, 0x33, 0xEA], action: ShortcutAction::QuickTool(crate::QuickTool::Fill(crate::fill_sign::FillTool::Text)) },
+    ShortcutDef { id: "highlight", label: "Highlight", icon: "highlighter", hue: [0xCA, 0x8A, 0x04], action: ShortcutAction::Command("comment.highlight") },
+    ShortcutDef { id: "sticky-note", label: "Sticky Note", icon: "message-square", hue: [0xEA, 0x58, 0x0C], action: ShortcutAction::Command("comment.sticky_note") },
+    ShortcutDef { id: "organize", label: "Organize Pages", icon: "layout-grid", hue: [0x25, 0x63, 0xEB], action: ShortcutAction::Tool("organize") },
+    ShortcutDef { id: "combine", label: "Combine Files", icon: "files", hue: [0x4F, 0x46, 0xE5], action: ShortcutAction::Tool("combine") },
+    ShortcutDef { id: "measure", label: "Measure", icon: "ruler", hue: [0x08, 0x91, 0xB2], action: ShortcutAction::Tool("measure") },
+    ShortcutDef { id: "redact", label: "Redact", icon: "eraser", hue: [0xDC, 0x26, 0x26], action: ShortcutAction::Tool("redact") },
+    ShortcutDef { id: "stamp", label: "Stamp", icon: "stamp", hue: [0xDB, 0x27, 0x77], action: ShortcutAction::Tool("stamp") },
+    ShortcutDef { id: "export", label: "Export PDF", icon: "file-output", hue: [0xD9, 0x77, 0x06], action: ShortcutAction::Tool("export") },
+];
+
+pub(crate) fn default_shortcuts() -> Vec<String> {
+    ["select", "hand", "edit-text", "add-text", "vector-edit", "fill-sign", "highlight", "sticky-note"]
+        .into_iter()
+        .map(str::to_string)
+        .collect()
+}
+
+pub(crate) fn is_valid_shortcut(id: &str) -> bool {
+    SHORTCUT_CATALOG.iter().any(|s| s.id == id)
+}
 
 fn hue(g: &ToolGroup) -> Color32 {
     Color32::from_rgb(g.hue[0], g.hue[1], g.hue[2])
@@ -67,10 +107,36 @@ pub(super) fn clear_of_scrollbar(ui: &mut egui::Ui) {
     ui.set_max_width((ui.available_width() - SCROLLBAR_GUTTER).max(0.0));
 }
 
-/// The All tools sidebar: Expand (the full view) and Close, then the tool list, the first few
-/// tools until View more shows them all.
+fn shortcut_def(id: &str) -> Option<&'static ShortcutDef> {
+    SHORTCUT_CATALOG.iter().find(|s| s.id == id)
+}
+
+fn shortcut_active(app: &PdfCraftApp, def: &ShortcutDef) -> bool {
+    match def.action {
+        ShortcutAction::QuickTool(qt) => match (app.quick_tool, qt) {
+            (crate::QuickTool::Fill(_), crate::QuickTool::Fill(_)) => true,
+            (a, b) => a == b,
+        },
+        ShortcutAction::Tool(id) => app.left == LeftPanel::Tool(id),
+        ShortcutAction::Command(_) => false,
+    }
+}
+
+fn run_shortcut(app: &mut PdfCraftApp, def: &ShortcutDef) {
+    match def.action {
+        ShortcutAction::QuickTool(qt) => {
+            app.quick_tool = qt;
+            if matches!(qt, crate::QuickTool::EditText | crate::QuickTool::AddText | crate::QuickTool::VectorEdit) {
+                app.all_tools_full = false;
+            }
+        }
+        ShortcutAction::Command(cmd) => app.run_command(cmd),
+        ShortcutAction::Tool(id) => app.select_tool(id),
+    }
+}
+
+/// The All tools sidebar: Shortcuts list with Customize, VectorEdit delete-all, and inline Fill & Sign card.
 fn all_tools(app: &mut PdfCraftApp, ui: &mut egui::Ui, t: &Tokens) {
-    // Labels distinct from the Combine grid's Expand and Collapse, which can show beside them.
     let (expand, close) = panel_header(ui, t, "All tools", Some(("maximize-2", tl!("Expand all tools"))));
     if expand {
         app.expand_all_tools();
@@ -81,27 +147,121 @@ fn all_tools(app: &mut PdfCraftApp, ui: &mut egui::Ui, t: &Tokens) {
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         clear_of_scrollbar(ui);
         ui.add_space(2.0);
-        let shown = if app.all_tools_expanded { TOOL_GROUPS.len() } else { COLLAPSED_TOOLS.min(TOOL_GROUPS.len()) };
-        for g in &TOOL_GROUPS[..shown] {
-            let (resp, pin_clicked) = tool_row(ui, t, g, app.is_tool_pinned(g.id));
-            if pin_clicked {
-                app.toggle_pin_tool(g.id);
-            } else if resp.clicked() {
-                app.select_tool(g.id);
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("⚡ Shortcuts").font(theme::semibold(12.5)).color(t.text_muted));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let label = if app.customizing_shortcuts { "Done" } else { "⚙ Customize" };
+                if widgets::pill_button(ui, label, app.customizing_shortcuts).clicked() {
+                    app.customizing_shortcuts = !app.customizing_shortcuts;
+                }
+            });
+        });
+        ui.add_space(4.0);
+
+        let mut move_up = None;
+        let mut move_down = None;
+        let mut remove_idx = None;
+        let mut run_def = None;
+        let count = app.custom_shortcuts.len();
+
+        for (idx, id) in app.custom_shortcuts.iter().enumerate() {
+            let Some(def) = shortcut_def(id) else { continue };
+            let active = shortcut_active(app, def);
+            let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::click());
+            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, active, def.label));
+            let press = theme::Press::track(ui, &resp);
+            press.wash(ui, rect, 6, active);
+            let body = rect.translate(press.offset());
+            let icon_color = Color32::from_rgb(def.hue[0], def.hue[1], def.hue[2]);
+            icons::paint(ui, Rect::from_min_size(body.min + vec2(6.0, 5.0), vec2(18.0, 18.0)), def.icon, 16.0, icon_color);
+
+            let right_reserved = if app.customizing_shortcuts { 66.0 } else { 8.0 };
+            row_label(
+                ui,
+                def.label,
+                if active { theme::semibold(13.0) } else { theme::regular(13.0) },
+                if active { t.accent_text } else { t.text },
+                body.left_center() + vec2(30.0, 0.0),
+                rect.width() - 30.0 - right_reserved,
+            );
+
+            if app.customizing_shortcuts {
+                let btn_size = vec2(20.0, 20.0);
+                let del_r = Rect::from_center_size(body.right_center() - vec2(12.0, 0.0), btn_size);
+                let down_r = Rect::from_center_size(body.right_center() - vec2(34.0, 0.0), btn_size);
+                let up_r = Rect::from_center_size(body.right_center() - vec2(56.0, 0.0), btn_size);
+                if ui.scope_builder(egui::UiBuilder::new().max_rect(up_r), |ui| {
+                    ui.add_enabled_ui(idx > 0, |ui| icons::button(ui, "chevron-up", 20.0, false, "Move up")).inner
+                }).inner.clicked() {
+                    move_up = Some(idx);
+                }
+                if ui.scope_builder(egui::UiBuilder::new().max_rect(down_r), |ui| {
+                    ui.add_enabled_ui(idx + 1 < count, |ui| icons::button(ui, "chevron-down", 20.0, false, "Move down")).inner
+                }).inner.clicked() {
+                    move_down = Some(idx);
+                }
+                if ui.scope_builder(egui::UiBuilder::new().max_rect(del_r), |ui| {
+                    icons::button(ui, "x", 20.0, false, "Remove shortcut")
+                }).inner.clicked() {
+                    remove_idx = Some(idx);
+                }
+            } else if theme::hand(resp).clicked() {
+                run_def = Some(def);
             }
         }
-        ui.add_space(4.0);
-        let more = if app.all_tools_expanded { "View less" } else { "View more" };
-        if ui
-            .add(
-                egui::Label::new(egui::RichText::new(tl!(more)).color(t.accent_text).font(theme::medium(13.0)))
-                    .selectable(false)
-                    .sense(Sense::click()),
-            )
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .clicked()
+
+        if let Some(i) = move_up
+            && i > 0
         {
-            app.all_tools_expanded = !app.all_tools_expanded;
+            app.custom_shortcuts.swap(i, i - 1);
+        }
+        if let Some(i) = move_down
+            && i + 1 < app.custom_shortcuts.len()
+        {
+            app.custom_shortcuts.swap(i, i + 1);
+        }
+        if let Some(i) = remove_idx {
+            app.custom_shortcuts.remove(i);
+        }
+        if let Some(def) = run_def {
+            run_shortcut(app, def);
+        }
+
+        if app.customizing_shortcuts {
+            let unused: Vec<_> = SHORTCUT_CATALOG.iter().filter(|d| !app.custom_shortcuts.iter().any(|id| id == d.id)).collect();
+            if !unused.is_empty() {
+                ui.add_space(6.0);
+                widgets::section_title(ui, "Add shortcut");
+                for def in unused {
+                    if widgets::ghost_button(ui, def.icon, def.label).clicked() {
+                        app.custom_shortcuts.push(def.id.to_string());
+                    }
+                }
+            }
+        }
+
+        if app.quick_tool == crate::QuickTool::VectorEdit
+            && let Some((i, _)) = app.active_ids()
+            && let Some(ve) = app.views[i].vector_edit.as_ref()
+            && !ve.paths.is_empty()
+        {
+            ui.add_space(8.0);
+            let label = format!("Delete All Captured ({})", ve.paths.len());
+            if widgets::pill_button(ui, &label, false).clicked() {
+                let page = ve.page;
+                let deleted: Vec<_> = ve.paths.iter().map(|p| p.id).collect();
+                app.apply_edit(pdfcraft_engine::Edit::EditVectors {
+                    page,
+                    edits: pdfcraft_engine::VectorEdits { deleted, ..Default::default() },
+                });
+                app.refresh_vectors(i);
+            }
+        }
+
+        if matches!(app.quick_tool, crate::QuickTool::Fill(_)) || app.company_sign.managed {
+            ui.add_space(8.0);
+            widgets::section_title(ui, "Fill & Sign");
+            crate::fill_sign::company_sign_card(ui, app, t);
         }
     });
 }
@@ -115,83 +275,6 @@ pub(super) fn row_label(ui: &mut egui::Ui, text: &str, font: egui::FontId, color
     let elided = galley.elided;
     ui.painter().galley(left_center - vec2(0.0, galley.size().y / 2.0), galley, color);
     elided
-}
-
-/// Draw one tool-group row with its icon, label, badge and availability hint.
-fn tool_row(ui: &mut egui::Ui, t: &Tokens, g: &ToolGroup, is_pinned: bool) -> (egui::Response, bool) {
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tl!(g.label)));
-    let press = theme::Press::track(ui, &resp);
-    press.wash(ui, rect, 6, false);
-    let body = rect.translate(press.offset());
-    icons::paint(ui, Rect::from_min_size(body.min + vec2(6.0, 7.0), vec2(20.0, 20.0)), g.icon, 19.0, hue(g));
-
-    let pin_rect = Rect::from_center_size(body.right_center() - vec2(14.0, 0.0), vec2(22.0, 22.0));
-    let pin_resp = ui.interact(pin_rect, ui.scope_id().with(("pin_toggle_row", g.id)), Sense::click());
-    let pin_hovered = pin_resp.hovered();
-    let mut pin_clicked = false;
-
-    let pin_space = 26.0;
-    let badge_or_hint_reserved = match (g.badge, g.availability) {
-        (Some(b), _) => ui.fonts_mut(|f| f.layout_no_wrap(tl!(b).to_owned(), theme::semibold(9.5), Color32::WHITE).size().x) + 18.0,
-        (None, Availability::Planned(m)) if resp.hovered() => {
-            let hint = format!("{} · {m}", tl!("Planned"));
-            ui.fonts_mut(|f| f.layout_no_wrap(hint, theme::medium(10.5), t.text_faint).size().x) + 10.0
-        }
-        _ => 0.0,
-    };
-    let right_reserved = pin_space + badge_or_hint_reserved + 8.0;
-    let clipped =
-        row_label(ui, tl!(g.label), theme::regular(13.5), t.text, body.left_center() + vec2(36.0, 0.0), rect.width() - 36.0 - right_reserved);
-    match (g.badge, g.availability) {
-        (Some(b), _) => {
-            let font = theme::semibold(9.5);
-            let badge = tl!(b);
-            let w = ui.fonts_mut(|f| f.layout_no_wrap(badge.to_string(), font.clone(), Color32::WHITE).size().x);
-            let r = Rect::from_center_size(body.right_center() - vec2(pin_space + w / 2.0 + 4.0, 0.0), vec2(w + 10.0, 16.0));
-            ui.painter().rect_filled(r, CornerRadius::same(4), t.badge_new);
-            ui.painter().text(r.center(), Align2::CENTER_CENTER, badge, font, Color32::WHITE);
-        }
-        // Planned tools: a quiet milestone hint instead of a chip, so the list stays calm.
-        (None, Availability::Planned(m)) if resp.hovered() => {
-            ui.painter().text(
-                body.right_center() - vec2(pin_space + 4.0, 0.0),
-                Align2::RIGHT_CENTER,
-                format!("{} · {m}", tl!("Planned")),
-                theme::medium(10.5),
-                t.text_faint,
-            );
-        }
-        _ => {}
-    }
-
-    let row_hovered = ui.rect_contains_pointer(rect) || resp.hovered();
-    if is_pinned || row_hovered || pin_hovered {
-        if pin_hovered {
-            ui.painter().rect_filled(pin_rect, CornerRadius::same(4), t.pressed);
-        }
-        let pin_tint = if is_pinned {
-            t.accent_text
-        } else if pin_hovered {
-            t.text
-        } else {
-            t.text_faint
-        };
-        icons::paint(ui, pin_rect.shrink(3.0), "pin", 15.0, pin_tint);
-        let tip = if is_pinned { tl!("Unpin from Home") } else { tl!("Pin to Home") };
-        pin_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
-        if theme::hand(pin_resp).on_hover_text(tip).clicked() {
-            pin_clicked = true;
-        }
-    }
-
-    let tip = match g.availability {
-        Availability::Ready => tl!("Available").to_string(),
-        Availability::Planned(m) => format!("{} {m} — {}", tl!("Planned for milestone"), tl!("open to see what it will include")),
-        Availability::Provider => tl!("Optional: needs an AI provider you configure").into(),
-    };
-    let tip = if clipped { format!("{} — {tip}", tl!(g.label)) } else { tip };
-    (theme::hand(resp).on_hover_text(tip), pin_clicked)
 }
 
 /// Draw the detail view for one tool group, dispatching its commands and tool-specific panels.

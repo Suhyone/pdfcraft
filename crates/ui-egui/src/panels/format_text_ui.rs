@@ -134,6 +134,249 @@ fn number(v: f64) -> String {
     s.trim_end_matches('0').trim_end_matches('.').to_string()
 }
 
+fn font_dropdown_items(ui: &mut egui::Ui, look: &AddedText, fonts: &Fonts<'_>, out: &mut Outcome) {
+    if let Some(sources) = fonts.sources {
+        if ui.selectable_label(false, tl!("Keep source fonts")).clicked() {
+            out.font = Some(FontChoice::KeepSource);
+        }
+        ui.menu_button(tl!("Company Fonts (TH / EN)"), |ui| {
+            for &(id, label) in pdfcraft_engine::COMPANY_FAMILIES {
+                if ui.selectable_label(false, label).clicked() {
+                    out.font = Some(FontChoice::Resource(format!("builtin:company:{id}")));
+                    ui.close();
+                }
+            }
+        });
+        let doc_fonts: Vec<_> = sources.iter().filter(|(r, _)| !r.starts_with("PCApproved")).collect();
+        if !doc_fonts.is_empty() {
+            ui.menu_button(tl!("Document Fonts"), |ui| {
+                for (resource, face) in doc_fonts {
+                    if ui.selectable_label(false, face).clicked() {
+                        out.font = Some(FontChoice::Resource(resource.clone()));
+                        ui.close();
+                    }
+                }
+            });
+        }
+        ui.separator();
+    }
+    for f in [FontFamily::Helvetica, FontFamily::Times, FontFamily::Courier] {
+        if ui.selectable_label(fonts.sources.is_none() && look.family == f, f.label()).clicked() {
+            out.font = Some(FontChoice::Family(f));
+        }
+    }
+    if fonts.sources.is_some() {
+        ui.separator();
+        if ui.selectable_label(false, tl!("Load font…")).clicked() {
+            out.font = Some(FontChoice::Load);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        ui.menu_button(tl!("Installed fonts…"), |ui| {
+            ui.set_min_width(260.0);
+            let reload = ui.button(tl!("Reload")).clicked();
+            match crate::files::installed_font_files(ui.ctx(), reload) {
+                Some(list) if list.is_empty() => {
+                    ui.label(tl!("No openly licensed document fonts found. Load a font file."));
+                }
+                Some(list) => {
+                    let search_id = ui.scope_id().with("installed-font-search");
+                    let mut query = ui.data(|d| d.get_temp::<String>(search_id)).unwrap_or_default();
+                    ui.horizontal(|ui| {
+                        let (icon_rect, _) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
+                        crate::icons::paint(ui, icon_rect, "search", 13.0, ui.visuals().text_color().gamma_multiply(0.6));
+                        let resp = ui.add(egui::TextEdit::singleline(&mut query).hint_text(tl!("Search…")).desired_width(ui.available_width() - 8.0));
+                        if resp.changed() {
+                            ui.data_mut(|d| d.insert_temp(search_id, query.clone()));
+                        }
+                    });
+                    ui.separator();
+
+                    let query_lower = query.trim().to_lowercase();
+                    let mut families: std::collections::BTreeMap<&str, Vec<&pdfcraft_engine::text_fonts::FontFile>> = std::collections::BTreeMap::new();
+                    for font in &list {
+                        if query_lower.is_empty()
+                            || font.family.to_lowercase().contains(&query_lower)
+                            || font.face.to_lowercase().contains(&query_lower)
+                        {
+                            families.entry(&font.family).or_default().push(font);
+                        }
+                    }
+
+                    if families.is_empty() {
+                        ui.label(tl!("No openly licensed document fonts found. Load a font file."));
+                    } else {
+                        egui::ScrollArea::vertical().max_height(350.0).show(ui, |ui| {
+                            for (family, faces) in families {
+                                if faces.len() == 1 {
+                                    if let Some(&font) = faces.first() {
+                                        let label = if font.face != font.family && !font.face.is_empty() { font.face.as_str() } else { family };
+                                        if ui.button(label).clicked() {
+                                            out.font = Some(FontChoice::Installed(font.path.clone()));
+                                            ui.close();
+                                        }
+                                    }
+                                } else {
+                                    ui.menu_button(family, |ui| {
+                                        ui.set_min_width(180.0);
+                                        for font in faces {
+                                            let label = font
+                                                .face
+                                                .strip_prefix(family)
+                                                .map(str::trim)
+                                                .filter(|s| !s.is_empty())
+                                                .unwrap_or(&font.face);
+                                            if ui.button(label).clicked() {
+                                                out.font = Some(FontChoice::Installed(font.path.clone()));
+                                                ui.close();
+                                            }
+                                        }
+                                    });
+                                }
+                            }
+                        });
+                    }
+                }
+                None => {
+                    ui.label(tl!("Finding document fonts…"));
+                }
+            }
+        });
+        ui.add_space(4.0);
+    }
+}
+
+/// Single-row Word-style format ribbon.
+pub(crate) fn ribbon(
+    ui: &mut egui::Ui,
+    t: &Tokens,
+    look: &mut AddedText,
+    mut extras: Option<&mut Extras>,
+    fonts: Fonts<'_>,
+    paragraphs: Option<Paragraphs<'_>>,
+) -> Outcome {
+    let before = (look.clone(), extras.as_deref().copied());
+    let mut out = Outcome::default();
+    ui.spacing_mut().item_spacing.x = 4.0;
+    ui.spacing_mut().combo_height = 360.0;
+
+    let font_resp = outlined(ui, |ui| {
+        craft_ui::ComboBox::from_id_salt("ribbon-format-font")
+            .selected_text(fonts.shown.as_str())
+            .width(160.0)
+            .wrap_mode(egui::TextWrapMode::Truncate)
+            .show_ui(ui, |ui| font_dropdown_items(ui, look, &fonts, &mut out))
+            .response
+    });
+    font_resp.on_hover_text("Font");
+
+    let size_committed = font_size_input(ui, &mut look.size, fonts.mixed_size);
+
+    let swatch = colour_button(ui, t, look.color);
+    egui::Popup::menu(&swatch).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+        if let Some(picked) = crate::comments::swatch_grid(ui, Some(look.color)) {
+            look.set_color(picked);
+            ui.close();
+        }
+    });
+
+    let (sep, _) = ui.allocate_exact_size(vec2(7.0, 24.0), Sense::hover());
+    ui.painter().vline(sep.center().x, sep.y_range().shrink(3.0), Stroke::new(1.0, t.divider));
+
+    if icons::button(ui, "bold", 28.0, look.bold, "Bold").clicked() {
+        look.bold = !look.bold;
+    }
+    if icons::button(ui, "italic", 28.0, look.italic, "Italic").clicked() {
+        look.italic = !look.italic;
+    }
+    match extras.as_deref_mut() {
+        Some(e) => {
+            if icons::button(ui, "underline", 28.0, e.underline, "Underline").clicked() {
+                e.underline = !e.underline;
+            }
+        }
+        None => {
+            let _ = ui.add_enabled_ui(false, |ui| icons::button(ui, "underline", 28.0, false, "Underline"));
+        }
+    }
+    if let Some(p) = &paragraphs {
+        for (script, icon, tip) in [(Script::Super, "superscript", "Superscript"), (Script::Sub, "subscript", "Subscript")] {
+            let on = pdfcraft_engine::text_script::is_in(p.text, p.selection.as_ref(), script);
+            if icons::button(ui, icon, 28.0, on, tip).clicked() {
+                out.script = Some(script);
+            }
+        }
+    } else {
+        for (icon, tip) in [("superscript", "Superscript"), ("subscript", "Subscript")] {
+            let _ = ui.add_enabled_ui(false, |ui| icons::button(ui, icon, 28.0, false, tip));
+        }
+    }
+
+    let (sep, _) = ui.allocate_exact_size(vec2(7.0, 24.0), Sense::hover());
+    ui.painter().vline(sep.center().x, sep.y_range().shrink(3.0), Stroke::new(1.0, t.divider));
+
+    let shown_align = paragraphs.as_ref().map_or(look.align, |p| p.shown(look));
+    let align_supported = paragraphs.as_ref().is_none_or(|p| p.tidy || p.selected().is_none());
+    ui.add_enabled_ui(align_supported, |ui| {
+        for (a, icon, tip) in [
+            (TextAlign::Left, "align-left", "Align left"),
+            (TextAlign::Center, "align-center", "Align center"),
+            (TextAlign::Right, "align-right", "Align right"),
+        ] {
+            if icons::button(ui, icon, 28.0, shown_align == a, tip).clicked() {
+                match &paragraphs {
+                    Some(p) => p.choose(look, a),
+                    None => {
+                        look.align = a;
+                        look.aligns.clear();
+                    }
+                }
+            }
+        }
+    });
+
+    let more_btn = icons::button(ui, "ellipsis", 28.0, false, "More formatting");
+    egui::Popup::menu(&more_btn).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+        ui.set_min_width(220.0);
+        let editing = extras.is_some();
+        let mut fallback = Extras::default();
+        let e = extras.as_deref_mut().unwrap_or(&mut fallback);
+        ui.add_enabled_ui(editing, |ui| {
+            ui.horizontal(|ui| {
+                let label = labelled_icon(ui, t, "arrow-up-down", "Line spacing");
+                let shown = if e.line_spacing == 0.0 { "Auto".to_string() } else { number(e.line_spacing) };
+                outlined(ui, |ui| {
+                    craft_ui::ComboBox::from_id_salt("ribbon-line-spacing")
+                        .selected_text(centred(ui, &shown))
+                        .width(120.0)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut e.line_spacing, 0.0, "Auto");
+                            for v in LINE_SPACINGS {
+                                ui.selectable_value(&mut e.line_spacing, v, number(v));
+                            }
+                        })
+                        .response
+                        .labelled_by(label.id);
+                });
+            });
+            ui.horizontal(|ui| {
+                let label = labelled_icon(ui, t, "move-horizontal", "Horizontal scale");
+                let scale = Number { value: &mut e.scale, range: SCALE_RANGE, speed: 1.0, suffix: " %" };
+                number_with_presets(ui, scale, &SCALES, 120.0, (label.id, "Horizontal scale"));
+            });
+        });
+        ui.horizontal(|ui| {
+            let label = labelled_icon(ui, t, "arrow-left-right", "Character spacing");
+            let value = if editing { &mut e.char_spacing } else { &mut look.char_spacing };
+            let spacing = Number { value, range: CHAR_SPACING_RANGE, speed: 0.1, suffix: " pt" };
+            number_with_presets(ui, spacing, &CHAR_SPACINGS, 120.0, (label.id, "Character spacing"));
+        });
+    });
+
+    out.size_committed = size_committed;
+    out.changed = out.changed || size_committed || (look.clone(), extras.as_deref().copied()) != before;
+    out
+}
+
 pub(crate) fn panel(
     ui: &mut egui::Ui,
     t: &Tokens,
@@ -153,106 +396,7 @@ pub(crate) fn panel(
         craft_ui::ComboBox::from_id_salt("format-font")
             .selected_text(fonts.shown.as_str())
             .width(width)
-            .show_ui(ui, |ui| {
-                if let Some(sources) = fonts.sources {
-                    if ui.selectable_label(false, tl!("Keep source fonts")).clicked() {
-                        out.font = Some(FontChoice::KeepSource);
-                    }
-                    for (resource, face) in sources.iter().filter(|(r, _)| !r.starts_with("PCApproved")) {
-                        if ui.selectable_label(false, face).clicked() {
-                            out.font = Some(FontChoice::Resource(resource.clone()));
-                        }
-                    }
-                    ui.separator();
-                }
-                for f in [FontFamily::Helvetica, FontFamily::Times, FontFamily::Courier] {
-                    if ui.selectable_label(fonts.sources.is_none() && look.family == f, f.label()).clicked() {
-                        out.font = Some(FontChoice::Family(f));
-                    }
-                }
-                if fonts.sources.is_some() {
-                    ui.separator();
-                    if ui.selectable_label(false, tl!("Load font…")).clicked() {
-                        out.font = Some(FontChoice::Load);
-                    }
-                    #[cfg(not(target_arch = "wasm32"))]
-                    ui.menu_button(tl!("Installed fonts…"), |ui| {
-                        ui.set_min_width(260.0);
-                        let reload = ui.button(tl!("Reload")).clicked();
-                        match crate::files::installed_font_files(ui.ctx(), reload) {
-                            Some(list) if list.is_empty() => {
-                                ui.label(tl!("No openly licensed document fonts found. Load a font file."));
-                            }
-                            Some(list) => {
-                                let search_id = ui.scope_id().with("installed-font-search");
-                                let mut query = ui.data(|d| d.get_temp::<String>(search_id)).unwrap_or_default();
-                                ui.horizontal(|ui| {
-                                    let (icon_rect, _) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
-                                    crate::icons::paint(ui, icon_rect, "search", 13.0, ui.visuals().text_color().gamma_multiply(0.6));
-                                    let resp = ui.add(
-                                        egui::TextEdit::singleline(&mut query).hint_text(tl!("Search…")).desired_width(ui.available_width() - 8.0),
-                                    );
-                                    if resp.changed() {
-                                        ui.data_mut(|d| d.insert_temp(search_id, query.clone()));
-                                    }
-                                });
-                                ui.separator();
-
-                                let query_lower = query.trim().to_lowercase();
-                                let mut families: std::collections::BTreeMap<&str, Vec<&pdfcraft_engine::text_fonts::FontFile>> =
-                                    std::collections::BTreeMap::new();
-                                for font in &list {
-                                    if query_lower.is_empty()
-                                        || font.family.to_lowercase().contains(&query_lower)
-                                        || font.face.to_lowercase().contains(&query_lower)
-                                    {
-                                        families.entry(&font.family).or_default().push(font);
-                                    }
-                                }
-
-                                if families.is_empty() {
-                                    ui.label(tl!("No openly licensed document fonts found. Load a font file."));
-                                } else {
-                                    egui::ScrollArea::vertical().max_height(350.0).show(ui, |ui| {
-                                        for (family, faces) in families {
-                                            if faces.len() == 1 {
-                                                if let Some(&font) = faces.first() {
-                                                    let label =
-                                                        if font.face != font.family && !font.face.is_empty() { font.face.as_str() } else { family };
-                                                    if ui.button(label).clicked() {
-                                                        out.font = Some(FontChoice::Installed(font.path.clone()));
-                                                        ui.close();
-                                                    }
-                                                }
-                                            } else {
-                                                ui.menu_button(family, |ui| {
-                                                    ui.set_min_width(180.0);
-                                                    for font in faces {
-                                                        let label = font
-                                                            .face
-                                                            .strip_prefix(family)
-                                                            .map(str::trim)
-                                                            .filter(|s| !s.is_empty())
-                                                            .unwrap_or(&font.face);
-                                                        if ui.button(label).clicked() {
-                                                            out.font = Some(FontChoice::Installed(font.path.clone()));
-                                                            ui.close();
-                                                        }
-                                                    }
-                                                });
-                                            }
-                                        }
-                                    });
-                                }
-                            }
-                            None => {
-                                ui.label(tl!("Finding document fonts…"));
-                            }
-                        }
-                    });
-                    ui.add_space(4.0);
-                }
-            })
+            .show_ui(ui, |ui| font_dropdown_items(ui, look, &fonts, &mut out))
             .response
     });
     font_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, ui.is_enabled(), tl!("Font")));

@@ -399,9 +399,132 @@ pub(crate) fn script_preview(text: &str, w: usize, h: usize) -> egui::ColorImage
     img
 }
 
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct CompanySigner {
+    pub username: String,
+    pub name: String,
+    pub sign_base64: Option<String>,
+    pub initials_base64: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct CompanySignState {
+    pub managed: bool,
+    pub is_admin: bool,
+    pub login_username: String,
+    pub login_name: String,
+    pub selected_username: String,
+    pub signers: Vec<CompanySigner>,
+    #[serde(skip)]
+    pub last_token: String,
+}
+
+fn decode_company_sig(raw: Option<&str>) -> Option<SavedSig> {
+    use base64::Engine as _;
+    let s = raw?.trim();
+    if s.is_empty() {
+        return None;
+    }
+    let b64 = s.strip_prefix("data:").and_then(|rest| rest.split_once("base64,")).map_or(s, |(_, data)| data);
+    let bytes = base64::engine::general_purpose::STANDARD.decode(b64).ok()?;
+    SignatureImage::from_bytes(&bytes).ok().map(SavedSig::Image)
+}
+
+pub fn select_company_signer(app: &mut crate::PdfCraftApp, username: &str) {
+    let target = username.trim();
+    let signer = app
+        .company_sign
+        .signers
+        .iter()
+        .find(|s| s.username.eq_ignore_ascii_case(target))
+        .or_else(|| app.company_sign.signers.first())
+        .cloned();
+    if let Some(s) = signer {
+        app.company_sign.selected_username = s.username.clone();
+        app.signature = decode_company_sig(s.sign_base64.as_deref());
+        app.initials = decode_company_sig(s.initials_base64.as_deref());
+    } else {
+        app.company_sign.selected_username = target.to_string();
+        app.signature = None;
+        app.initials = None;
+    }
+    app.saved_signature_previews = [None, None];
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn poll_company_sign_from_storage(app: &mut crate::PdfCraftApp) {
+    let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok()).flatten() else {
+        return;
+    };
+    let token = storage.get_item("pdfcraft_company_sign_token").ok().flatten().unwrap_or_default();
+    if token.is_empty() || token == app.company_sign.last_token {
+        return;
+    }
+    let Some(raw) = storage.get_item("pdfcraft_company_sign").ok().flatten() else {
+        return;
+    };
+    let Ok(mut state) = serde_json::from_str::<CompanySignState>(&raw) else {
+        return;
+    };
+    state.managed = true;
+    state.last_token = token;
+    let pick = if !app.company_sign.selected_username.is_empty() && state.is_admin {
+        app.company_sign.selected_username.clone()
+    } else {
+        state.login_username.clone()
+    };
+    app.company_sign = state;
+    select_company_signer(app, &pick);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn poll_company_sign_from_storage(_app: &mut crate::PdfCraftApp) {}
+
+pub(crate) fn company_sign_card(ui: &mut egui::Ui, app: &mut crate::PdfCraftApp, t: &Tokens) {
+    if app.company_sign.managed {
+        let user_label = if app.company_sign.login_name.is_empty() {
+            app.company_sign.login_username.clone()
+        } else {
+            format!("{} ({})", app.company_sign.login_username, app.company_sign.login_name)
+        };
+        if !user_label.is_empty() {
+            ui.label(egui::RichText::new(format!("Signed in: {user_label}")).small().color(t.text_muted));
+        }
+        if app.company_sign.is_admin && !app.company_sign.signers.is_empty() {
+            let mut next_user = None;
+            let selected = app.company_sign.selected_username.clone();
+            craft_ui::ComboBox::from_id_salt("company-signer-select")
+                .selected_text(if selected.is_empty() { "Select signer" } else { selected.as_str() })
+                .width(ui.available_width())
+                .show_ui(ui, |ui| {
+                    for signer in &app.company_sign.signers {
+                        let label = if signer.name.is_empty() {
+                            signer.username.clone()
+                        } else {
+                            format!("{} ({})", signer.username, signer.name)
+                        };
+                        if ui.selectable_label(signer.username.eq_ignore_ascii_case(&selected), label).clicked() {
+                            next_user = Some(signer.username.clone());
+                        }
+                    }
+                });
+            if let Some(user) = next_user {
+                select_company_signer(app, &user);
+            }
+            ui.add_space(4.0);
+        }
+    }
+    if let Some(cmd) = signature_entries(ui, app, t) {
+        app.run_command(cmd);
+    }
+}
+
 /// Saved previews and add/remove controls, shared by the left panel and quick-tool picker.
 pub(crate) fn signature_entries(ui: &mut egui::Ui, app: &mut crate::PdfCraftApp, t: &Tokens) -> Option<&'static str> {
     ui.set_width(ui.available_width().clamp(240.0, 248.0));
+    let locked = app.company_sign.managed && !app.company_sign.is_admin;
     let mut command = None;
     for (i, (saved, what, use_id, change_id, remove_id)) in [
         (app.signature.as_ref(), "signature", "sign.fill.signature", "sign.fill.signature.change", "sign.fill.signature.remove"),
@@ -412,7 +535,9 @@ pub(crate) fn signature_entries(ui: &mut egui::Ui, app: &mut crate::PdfCraftApp,
     {
         let label = |template: &str| crate::i18n::fmt(tl!(template), &[("what", tl!(what))]);
         let Some(saved) = saved else {
-            if crate::widgets::ghost_button(ui, "plus", &label("Add {what}")).clicked() {
+            if locked {
+                ui.label(egui::RichText::new(format!("No {what} on file")).small().color(t.text_faint));
+            } else if crate::widgets::ghost_button(ui, "plus", &label("Add {what}")).clicked() {
                 command = Some(use_id);
             }
             continue;
@@ -420,7 +545,8 @@ pub(crate) fn signature_entries(ui: &mut egui::Ui, app: &mut crate::PdfCraftApp,
         let on = app.quick_tool == crate::QuickTool::Fill(if i == 0 { FillTool::Signature } else { FillTool::Initials });
         let wash = ui.painter().add(egui::Shape::Noop);
         let row = ui.horizontal(|ui| {
-            let (rect, response) = ui.allocate_exact_size(vec2((ui.available_width() - 68.0).max(140.0), 52.0), Sense::click());
+            let preview_w = if locked { ui.available_width().max(140.0) } else { (ui.available_width() - 68.0).max(140.0) };
+            let (rect, response) = ui.allocate_exact_size(vec2(preview_w, 52.0), Sense::click());
             let use_label = label("Use {what}");
             response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, use_label.clone()));
             let painter = ui.painter_at(rect);
@@ -435,11 +561,13 @@ pub(crate) fn signature_entries(ui: &mut egui::Ui, app: &mut crate::PdfCraftApp,
             if crate::theme::hand(response).on_hover_text(label("Place saved {what}")).clicked() {
                 command = Some(use_id);
             }
-            if crate::icons::button(ui, "pencil", 26.0, false, &label("Change {what}")).clicked() {
-                command = Some(change_id);
-            }
-            if crate::icons::button(ui, "x", 26.0, false, &label("Remove saved {what}")).clicked() {
-                command = Some(remove_id);
+            if !locked {
+                if crate::icons::button(ui, "pencil", 26.0, false, &label("Change {what}")).clicked() {
+                    command = Some(change_id);
+                }
+                if crate::icons::button(ui, "x", 26.0, false, &label("Remove saved {what}")).clicked() {
+                    command = Some(remove_id);
+                }
             }
         });
         if on {

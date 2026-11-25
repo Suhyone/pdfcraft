@@ -1,7 +1,7 @@
 //! Shaping an explicitly selected source/document face, with OpenType features and UAX #9.
 use harfrust::{BufferClusterLevel, Direction, ShapeOptions, ShaperData, UnicodeBuffer};
 use skrifa::raw::TableProvider;
-use skrifa::{FontRef, GlyphId};
+use skrifa::{FontRef, GlyphId, MetadataProvider as _};
 use unicode_bidi::{Level, ParagraphBidiInfo};
 
 #[derive(Clone, Debug)]
@@ -52,7 +52,12 @@ fn positions_thai_marks(face: &FontRef) -> bool {
 }
 
 pub fn shape(bytes: &[u8], text: &str) -> Result<ShapedRun, String> {
-    shape_inner(bytes, text, false)
+    let has_complete_thai_pua = FontRef::new(bytes).is_ok_and(|f| {
+        f.gsub().is_ok()
+            && f.charmap().map('\u{0e01}').is_some_and(|g| g.to_u32() != 0)
+            && f.charmap().map('\u{f70a}').is_some_and(|g| g.to_u32() != 0)
+    });
+    shape_inner(bytes, text, has_complete_thai_pua)
 }
 
 /// Only used after the PDF adapter has verified legacy Thai PUA glyph mappings.

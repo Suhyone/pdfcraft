@@ -46,9 +46,10 @@ pub(crate) enum Owner {
     /// Edit vector lines: a point of a picked-up path, by the path's index among the picked-up
     /// ones, the segment's index in the path, and which point of the segment.
     VectorNode { path: usize, seg: usize, handle: VectorHandle },
-    /// The frame of a picked-up callout, by its index among the picked-up paths: dragging it
-    /// moves the frame and its leader line.
-    VectorBody { path: usize },
+    /// The frame of a picked-up callout, a selected path, or the group box (`None`).
+    VectorBody { path: Option<usize> },
+    /// One of the 8 resize handles on the selected path or group box (`None`).
+    VectorResize { path: Option<usize>, hx: i8, hy: i8 },
 }
 
 /// Which point of a path segment a hit is on.

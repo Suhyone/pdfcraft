@@ -251,6 +251,156 @@ pub(super) fn stamp_palette(app: &mut PdfCraftApp, ui: &mut egui::Ui, t: &Tokens
     });
 }
 
+fn apply_line_outcome(
+    app: &mut PdfCraftApp,
+    ui: &egui::Ui,
+    i: usize,
+    mut ed: crate::edit_text_ui::LineEditor,
+    out: crate::format_text_ui::Outcome,
+) {
+    use crate::format_text_ui::FontChoice;
+    if out.size_committed {
+        ed.choose_size(ed.look.size);
+    }
+    let mut changed = out.changed;
+    if let Some(script) = out.script {
+        changed |= crate::edit_text_ui::toggle_script(&mut ed.text, &mut ed.selection, script);
+    }
+    match out.font {
+        Some(FontChoice::KeepSource) => {
+            ed.keep_source_font();
+            changed = true;
+        }
+        Some(FontChoice::Resource(resource)) => {
+            ed.choose_resource(resource);
+            changed = true;
+        }
+        Some(FontChoice::Family(family)) => {
+            ed.choose_family(family);
+            changed = true;
+        }
+        Some(FontChoice::Load) => app.pick_files(crate::files::FilePurpose::TextFont { page: ed.page }, false),
+        #[cfg(not(target_arch = "wasm32"))]
+        Some(FontChoice::Installed(path)) => app.use_paths(crate::files::FilePurpose::TextFont { page: ed.page }, &[path]),
+        #[cfg(target_arch = "wasm32")]
+        Some(FontChoice::Installed(_)) => {}
+        None => {}
+    }
+    if changed {
+        app.apply_line_format(i, ed, Some(ui.ctx()));
+    }
+}
+
+fn line_sources(app: &PdfCraftApp, i: usize, page: usize) -> Vec<(String, String)> {
+    app.session
+        .get(app.views[i].id)
+        .map(|d| d.text_editor_fonts(page))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|f| (f.resource, f.face))
+        .collect()
+}
+
+/// Word-style format ribbon body for the top bar.
+pub(crate) fn format_ribbon_body(app: &mut PdfCraftApp, ui: &mut egui::Ui, t: &Tokens) {
+    if let Some((i, _)) = app.active_ids()
+        && let Some(mut ed) = app.views[i].line_editor.clone()
+    {
+        let sources = line_sources(app, i, ed.page);
+        let fmt = ed.selection_formatting(&sources);
+        ed.sync_selection_look(&fmt);
+        let paragraphs = crate::format_text_ui::Paragraphs { text: &ed.text, selection: ed.selection.clone(), tidy: false };
+        let out = crate::format_text_ui::ribbon(
+            ui,
+            t,
+            &mut ed.look,
+            Some(&mut ed.extras),
+            crate::format_text_ui::Fonts { sources: Some(&sources), shown: fmt.font_shown, mixed_size: fmt.size.is_none() },
+            Some(paragraphs),
+        );
+        apply_line_outcome(app, ui, i, ed, out);
+        return;
+    }
+    if let Some(i) = app.active_ids().map(|(i, _)| i)
+        && let Some(draft) = app.views[i].content.draft.clone()
+    {
+        let mut style = draft.style.clone();
+        let paragraphs = crate::format_text_ui::Paragraphs { text: &draft.text, selection: draft.selection.clone(), tidy: true };
+        let shown = style.family.label().to_string();
+        let out = crate::format_text_ui::ribbon(
+            ui,
+            t,
+            &mut style,
+            None,
+            crate::format_text_ui::Fonts { sources: None, shown, mixed_size: false },
+            Some(paragraphs),
+        );
+        if let Some(crate::format_text_ui::FontChoice::Family(family)) = out.font {
+            style.family = family;
+        }
+        if let Some(script) = out.script {
+            let mut toggled = draft.clone();
+            if crate::edit_text_ui::toggle_script(&mut toggled.text, &mut toggled.selection, script) {
+                app.views[i].content.draft = Some(toggled);
+            }
+        }
+        if style != draft.style {
+            app.restyle_draft(i, style);
+        }
+        return;
+    }
+    let selected = app.active_ids().and_then(|(i, id)| {
+        let (page, index) = app.views[i].content.selected?;
+        let doc = app.session.get(id)?;
+        let a = doc.added().iter().filter(|a| a.page == page).nth(index)?;
+        match &a.content {
+            pdfcraft_engine::AddedContent::Text(text) => Some((page, index, text.clone())),
+            _ => None,
+        }
+    });
+    match selected {
+        Some((page, index, text)) => {
+            let mut style = text.clone();
+            let shown = style.family.label().to_string();
+            let out = crate::format_text_ui::ribbon(
+                ui,
+                t,
+                &mut style,
+                None,
+                crate::format_text_ui::Fonts { sources: None, shown, mixed_size: false },
+                None,
+            );
+            if let Some(crate::format_text_ui::FontChoice::Family(family)) = out.font {
+                style.family = family;
+            }
+            if style != text
+                && app.apply_edit(pdfcraft_engine::Edit::UpdateContent { page, index, content: pdfcraft_engine::AddedContent::Text(style.clone()) })
+            {
+                app.text_style = pdfcraft_engine::AddedText { text: String::new(), rect: [0.0; 4], aligns: Vec::new(), ..style };
+            }
+        }
+        None if app.quick_tool == crate::QuickTool::AddText => {
+            let mut style = app.text_style.clone();
+            let shown = style.family.label().to_string();
+            let out = crate::format_text_ui::ribbon(
+                ui,
+                t,
+                &mut style,
+                None,
+                crate::format_text_ui::Fonts { sources: None, shown, mixed_size: false },
+                None,
+            );
+            if let Some(crate::format_text_ui::FontChoice::Family(family)) = out.font {
+                style.family = family;
+            }
+            app.text_style = style;
+        }
+        None => {
+            ui.label(egui::RichText::new("Click any text on the page to edit formatting").small().color(t.text_muted));
+        }
+    }
+}
+
 /// Edit a PDF ▸ Format text: for the selected added text (one undoable change), or the style
 /// new text gets.
 fn format_section(app: &mut PdfCraftApp, ui: &mut egui::Ui, t: &Tokens) {
@@ -258,16 +408,9 @@ fn format_section(app: &mut PdfCraftApp, ui: &mut egui::Ui, t: &Tokens) {
     if let Some((i, _)) = app.active_ids()
         && let Some(ed) = app.views[i].line_editor.clone()
     {
-        use crate::format_text_ui::{FontChoice, Fonts};
+        use crate::format_text_ui::Fonts;
         let mut ed = ed;
-        let sources: Vec<(String, String)> = app
-            .session
-            .get(app.views[i].id)
-            .map(|d| d.text_editor_fonts(ed.page))
-            .unwrap_or_default()
-            .into_iter()
-            .map(|f| (f.resource, f.face))
-            .collect();
+        let sources = line_sources(app, i, ed.page);
         let fmt = ed.selection_formatting(&sources);
         ed.sync_selection_look(&fmt);
         let shown = fmt.font_shown;
@@ -282,36 +425,7 @@ fn format_section(app: &mut PdfCraftApp, ui: &mut egui::Ui, t: &Tokens) {
             Fonts { sources: Some(&sources), shown, mixed_size },
             Some(paragraphs),
         );
-        if out.size_committed {
-            ed.choose_size(ed.look.size);
-        }
-        let mut changed = out.changed;
-        if let Some(script) = out.script {
-            changed |= crate::edit_text_ui::toggle_script(&mut ed.text, &mut ed.selection, script);
-        }
-        match out.font {
-            Some(FontChoice::KeepSource) => {
-                ed.keep_source_font();
-                changed = true;
-            }
-            Some(FontChoice::Resource(resource)) => {
-                ed.font_resource = Some(resource);
-                changed = true;
-            }
-            Some(FontChoice::Family(family)) => {
-                ed.choose_family(family);
-                changed = true;
-            }
-            Some(FontChoice::Load) => app.pick_files(crate::files::FilePurpose::TextFont { page: ed.page }, false),
-            #[cfg(not(target_arch = "wasm32"))]
-            Some(FontChoice::Installed(path)) => app.use_paths(crate::files::FilePurpose::TextFont { page: ed.page }, &[path]),
-            #[cfg(target_arch = "wasm32")]
-            Some(FontChoice::Installed(_)) => {}
-            None => {}
-        }
-        if changed {
-            app.apply_line_format(i, ed, Some(ui.ctx()));
-        }
+        apply_line_outcome(app, ui, i, ed, out);
         return;
     }
     // Typing added text: the box's formatting, and alignment for the lines a selection touches.

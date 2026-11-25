@@ -734,9 +734,22 @@ impl PdfCraftApp {
                     &[("tool", &crate::i18n::in_sentence(tl!(tool.label())))],
                 );
             }
-            "sign.fill.signature.remove" => self.signature = None,
-            "sign.fill.initials.remove" => self.initials = None,
+            "sign.fill.signature.remove" => {
+                if self.company_sign.managed && !self.company_sign.is_admin {
+                    return Some(false);
+                }
+                self.signature = None;
+            }
+            "sign.fill.initials.remove" => {
+                if self.company_sign.managed && !self.company_sign.is_admin {
+                    return Some(false);
+                }
+                self.initials = None;
+            }
             "sign.fill.signature.change" | "sign.fill.initials.change" => {
+                if self.company_sign.managed && !self.company_sign.is_admin {
+                    return Some(false);
+                }
                 let initials = id == "sign.fill.initials.change";
                 let saved = if initials { self.initials.as_ref() } else { self.signature.as_ref() };
                 self.signature_draft = saved.map_or_else(
@@ -750,7 +763,10 @@ impl PdfCraftApp {
                 self.fill_tool = tool;
                 self.quick_tool = crate::QuickTool::Fill(tool);
                 let initials = tool == crate::fill_sign::FillTool::Initials;
-                if (tool == crate::fill_sign::FillTool::Signature && self.signature.is_none()) || (initials && self.initials.is_none()) {
+                let locked = self.company_sign.managed && !self.company_sign.is_admin;
+                if !locked
+                    && ((tool == crate::fill_sign::FillTool::Signature && self.signature.is_none()) || (initials && self.initials.is_none()))
+                {
                     self.signature_draft = crate::fill_sign::SigDraft::new(initials, &self.comment_prefs.author);
                     self.dialog = Some(Dialog::Signature);
                 }

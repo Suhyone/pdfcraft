@@ -21,7 +21,7 @@ use crate::place::page_list;
 
 /// The most paths a region may hold: with more, [`vector_paths_in_region`] stops with
 /// [`EditError::TooManyObjects`].
-pub const MAX_PATHS: usize = 100;
+pub const MAX_PATHS: usize = 2000;
 /// The most paths added beyond the region by following a leader line to its arrowhead.
 const MAX_TRACED: usize = 24;
 /// How many pieces long a leader may be followed.

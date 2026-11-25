@@ -14,13 +14,22 @@
   };
 
   const params = new URLSearchParams(window.location.search);
-  const loadUrl = sameOriginUrl(params.get("load_url") || params.get("pdf_url"), null);
-  const saveUrl = sameOriginUrl(params.get("save_url"), "save_pdf.php");
+  const explicitMode = params.get("mode");
+  const rawLoadUrl = sameOriginUrl(params.get("load_url") || params.get("pdf_url"), null);
+  const rawSaveUrl = sameOriginUrl(params.get("save_url"), null);
+  const isCompanyMode = explicitMode !== "private" && (explicitMode === "company" || !!(rawSaveUrl || rawLoadUrl));
+  const isPrivateMode = !isCompanyMode;
+  const loadUrl = isCompanyMode ? rawLoadUrl : null;
+  const saveUrl = isCompanyMode ? rawSaveUrl : null;
   const docName = (params.get("name") || "document.pdf").trim() || "document.pdf";
   const hideHelp = params.get("help") === "0";
-  const readOnly = params.get("readonly") === "1" || params.get("save") === "0";
-  // Optimistic locking: the version of the file we opened (from ?version= or the ETag).
+  const readOnly = isCompanyMode && (params.get("readonly") === "1" || params.get("save") === "0" || !saveUrl);
   let currentVersion = params.get("version") || "";
+  let currentRev = Number(params.get("rev") || 0) || 0;
+  let deltaCapable = params.has("rev");
+  let lastSavedBytes = null;
+  let lastSavedSha256 = "";
+  let saving = false;
 
   // 2. Inject lightweight UI styles (Toast + First-Time Onboarding Modal + Floating Help Button)
   const style = document.createElement("style");
@@ -37,14 +46,18 @@
     .pc-toast.ok { background: #065f46; }
     .pc-toast.err { background: #991b1b; }
 
-    .pc-help-btn {
-      position: fixed; right: 16px; bottom: 16px; z-index: 99990;
-      background: #2563eb; color: #fff; border: none; border-radius: 999px;
-      padding: 7px 14px; font: 600 13px/1 system-ui, -apple-system, "Segoe UI", sans-serif;
-      cursor: pointer; box-shadow: 0 4px 14px rgba(37,99,235,0.4);
-      display: inline-flex; align-items: center; gap: 6px; transition: background 0.15s;
+    .pc-top-bar {
+      position: fixed; top: 8px; right: 12px; z-index: 99989;
+      display: inline-flex; align-items: center; gap: 6px; pointer-events: none;
     }
-    .pc-help-btn:hover { background: #1d4ed8; }
+    .pc-help-btn {
+      pointer-events: auto;
+      background: #2563eb; color: #fff; border: none; border-radius: 999px;
+      padding: 4px 10px; font: 600 12px/1.3 system-ui, -apple-system, "Segoe UI", sans-serif;
+      cursor: pointer; box-shadow: 0 2px 8px rgba(37,99,235,0.32);
+      display: inline-flex; align-items: center; gap: 4px; opacity: 0.92; transition: background 0.15s;
+    }
+    .pc-help-btn:hover { background: #1d4ed8; opacity: 1; }
     @media (max-width: 640px) {
       .pc-modal-backdrop { padding: 8px; }
       .pc-modal { width: 100%; max-width: 100%; max-height: calc(100vh - 16px); border-radius: 12px; }
@@ -53,7 +66,8 @@
       .pc-modal-body { padding: 12px 16px; max-height: 56vh; }
       .pc-modal-footer { padding: 12px 16px; display: flex; flex-wrap: wrap; gap: 8px; }
       .pc-modal-footer button { flex: 1 1 100%; }
-      .pc-help-btn { right: 8px; bottom: 8px; padding: 5px 10px; font-size: 12px; opacity: 0.85; }
+      .pc-top-bar { top: 6px; right: 8px; gap: 4px; }
+      .pc-help-btn { padding: 4px 8px; font-size: 11px; }
     }
 
     .pc-modal-backdrop {
@@ -102,6 +116,25 @@
       padding: 9px 20px; font-size: 13.5px; font-weight: 600; cursor: pointer;
     }
     .pc-btn-primary:hover { background: #1d4ed8; }
+    .pc-btn-ghost {
+      background: transparent; color: #475569; border: 1px solid #cbd5e1; border-radius: 8px;
+      padding: 8px 16px; font-size: 13.5px; font-weight: 600; cursor: pointer;
+    }
+    .pc-mode-pill {
+      pointer-events: none;
+      padding: 4px 11px; border-radius: 999px; border: 1px solid transparent;
+      font: 600 12px/1.3 system-ui, -apple-system, "Segoe UI", Tahoma, sans-serif;
+      box-shadow: 0 2px 8px rgba(0,0,0,0.18); opacity: 0.92;
+    }
+    .pc-mode-pill.company { background: #dbeafe; color: #1e3a8a; border-color: #93c5fd; }
+    .pc-mode-pill.private { background: #fef3c7; color: #78350f; border-color: #fcd34d; }
+    .pc-note-box { padding: 16px 22px 6px; }
+    .pc-note-box label { display: block; font-size: 13px; color: #475569; margin-bottom: 6px; }
+    .pc-note-box input {
+      width: 100%; box-sizing: border-box; padding: 9px 11px; font-size: 14px;
+      border: 1px solid #cbd5e1; border-radius: 8px; font-family: inherit;
+    }
+    .pc-note-meta { padding: 0 22px 12px; font-size: 12px; color: #64748b; }
   `;
   document.head.appendChild(style);
 
@@ -127,8 +160,8 @@
     <div class="pc-modal" role="dialog" aria-modal="true" aria-labelledby="pc-guide-title">
       <div class="pc-modal-header">
         <div>
-          <h2 id="pc-guide-title">แนะนำการใช้งานระบบจัดการเอกสาร PDF</h2>
-          <p>สรุป 5 เครื่องมือหลักที่ใช้บ่อยสำหรับการตรวจทานและแก้ไขเอกสาร</p>
+          <h2 id="pc-guide-title">PDF Document System Guide</h2>
+          <p>The 6 core tools for reviewing and editing documents</p>
         </div>
       </div>
       <div class="pc-modal-body">
@@ -136,43 +169,43 @@
           <li class="pc-tool-item">
             <div class="pc-tool-badge">1</div>
             <div>
-              <div class="pc-tool-title">การเลื่อนดู ซูม และค้นหาข้อความ</div>
-              <div class="pc-tool-desc">หมุนลูกกลิ้งเมาส์เพื่อเลื่อนหน้า, กด <span class="pc-kbd">Ctrl</span> + ลูกกลิ้งเพื่อซูมเข้า-ออก และกด <span class="pc-kbd">Ctrl</span> + <span class="pc-kbd">F</span> เพื่อค้นหาคำในเอกสาร</div>
+              <div class="pc-tool-title">Scroll, zoom and search text</div>
+              <div class="pc-tool-desc">Use the mouse wheel to scroll, <span class="pc-kbd">Ctrl</span> + wheel to zoom, and <span class="pc-kbd">Ctrl</span> + <span class="pc-kbd">F</span> to search the document.</div>
             </div>
           </li>
           <li class="pc-tool-item">
             <div class="pc-tool-badge">2</div>
             <div>
-              <div class="pc-tool-title">การไฮไลต์ และใส่คอมเมนต์ (Add comments)</div>
-              <div class="pc-tool-desc">เลือกเมนู <b>Add comments</b> แถบซ้ายมือ เพื่อป้ายสีไฮไลต์ข้อความสำคัญ ขีดเส้นใต้ หรือปักหมุดเขียนความเห็นลงบนจุดที่ต้องการ</div>
+              <div class="pc-tool-title">Highlight and comment (Add comments)</div>
+              <div class="pc-tool-desc">Choose <b>Add comments</b> in the left bar to highlight text, underline, or pin a comment anywhere.</div>
             </div>
           </li>
           <li class="pc-tool-item">
             <div class="pc-tool-badge">3</div>
             <div>
-              <div class="pc-tool-title">การพิมพ์ข้อความเพิ่ม และลงลายเซ็น (Edit a PDF / Fill &amp; Sign)</div>
-              <div class="pc-tool-desc">เลือกเมนู <b>Edit a PDF</b> หรือ <b>Fill &amp; Sign</b> เพื่อพิมพ์ข้อความลงในแบบฟอร์ม วางเครื่องหมายถูก หรือวางรูปลายเซ็น/ตราประทับ</div>
+              <div class="pc-tool-title">Add text and sign (Edit a PDF / Fill &amp; Sign)</div>
+              <div class="pc-tool-desc">Choose <b>Edit a PDF</b> or <b>Fill &amp; Sign</b> to type into forms, place check marks, or add a signature/stamp image.</div>
             </div>
           </li>
           <li class="pc-tool-item">
             <div class="pc-tool-badge">4</div>
             <div>
-              <div class="pc-tool-title">การหมุนหน้า สลับหน้า หรือรวมไฟล์ (Organize pages)</div>
-              <div class="pc-tool-desc">เลือกเมนู <b>Organize pages</b> เพื่อหมุนหน้ากระดาษที่กลับหัว ลบหน้าที่ไม่ต้องการ หรือแทรกหน้าจากไฟล์ PDF อื่น ลากไฟล์ PDF อื่นจากเครื่องมาวางบนหน้าจอเพื่อแทรกหรือรวมหน้าได้ทันที</div>
+              <div class="pc-tool-title">Rotate, reorder or merge pages (Organize pages)</div>
+              <div class="pc-tool-desc">Choose <b>Organize pages</b> to rotate upside-down pages, delete pages, or insert pages from another PDF. Drag another PDF onto the screen to insert or merge its pages.</div>
             </div>
           </li>
           <li class="pc-tool-item">
             <div class="pc-tool-badge">5</div>
             <div>
-              <div class="pc-tool-title">การแก้ไขเส้นแบบแปลน/CAD (Edit vector lines)</div>
-              <div class="pc-tool-desc">เลือกเมนู <b>Edit ▸ Edit vector lines</b> แล้วลากกรอบครอบเส้นที่ต้องการ จะได้จุดที่ลากแก้ไขเส้นได้ หรือเลือกเส้นแล้วกด <span class="pc-kbd">Delete</span> เพื่อลบ ถ้าแบบแปลนมีเส้นจำนวนมาก แนะนำให้ซูมเข้าเฉพาะจุดที่จะแก้</div>
+              <div class="pc-tool-title">Edit plan/CAD lines (Edit vector lines)</div>
+              <div class="pc-tool-desc">Choose <b>Edit ▸ Edit vector lines</b>, drag a box around the lines to get draggable points, or select a line and press <span class="pc-kbd">Delete</span>. For plans with many lines, zoom in on the area you are editing.</div>
             </div>
           </li>
           <li class="pc-tool-item">
             <div class="pc-tool-badge">6</div>
             <div>
-              <div class="pc-tool-title">การบันทึกไฟล์กลับเข้าระบบบริษัททันที (Save)</div>
-              <div class="pc-tool-desc">เมื่อแก้ไขเสร็จ กด <span class="pc-kbd">Ctrl</span> + <span class="pc-kbd">S</span> (หรือเมนู <b>File ▸ Save</b>) ระบบจะบันทึกไฟล์กลับเข้าเซิร์ฟเวอร์โดยอัตโนมัติ ไม่ต้องดาวน์โหลดลงเครื่อง</div>
+              <div class="pc-tool-title">Save back to the company system (Save)</div>
+              <div class="pc-tool-desc">When done, press <span class="pc-kbd">Ctrl</span> + <span class="pc-kbd">S</span> (or <b>File ▸ Save</b>) to save back to the server automatically. No download needed.</div>
             </div>
           </li>
         </ul>
@@ -180,15 +213,14 @@
       <div class="pc-modal-footer">
         <label>
           <input type="checkbox" id="pc-dont-show-again" checked />
-          ไม่ต้องแสดงหน้าต่างนี้อีกในครั้งถัดไป
+          Don't show this again
         </label>
-        <button type="button" class="pc-btn-primary" id="pc-close-guide">เริ่มใช้งานเลย</button>
+        <button type="button" class="pc-btn-primary" id="pc-close-guide">Get started</button>
       </div>
     </div>
   `;
   document.body.appendChild(backdrop);
 
-  // Stop keyboard events inside the modal from reaching the canvas
   backdrop.addEventListener("keydown", (e) => e.stopPropagation());
 
   const closeGuide = () => {
@@ -206,14 +238,18 @@
     if (e.target === backdrop) closeGuide();
   });
 
+  const topBar = document.createElement("div");
+  topBar.className = "pc-top-bar";
+  document.body.appendChild(topBar);
+
   if (!hideHelp) {
     const helpBtn = document.createElement("button");
     helpBtn.type = "button";
     helpBtn.className = "pc-help-btn";
-    helpBtn.textContent = "? คู่มือใช้งาน";
-    helpBtn.title = "เปิดคู่มือแนะนำเครื่องมือหลัก";
+    helpBtn.textContent = "? Guide";
+    helpBtn.title = "Open the core tools guide";
     helpBtn.addEventListener("click", () => backdrop.classList.add("open"));
-    document.body.appendChild(helpBtn);
+    topBar.appendChild(helpBtn);
 
     try {
       if (localStorage.getItem(STORAGE_KEY) !== "1") {
@@ -224,36 +260,263 @@
     }
   }
 
-  // 4. Load the PDF from PHP once PdfCraft WASM is ready
+  // 4. Mode badge & Login signature sync
+  let loggedInLabel = "";
+  const pill = document.createElement("div");
+  const renderPill = () => {
+    pill.className = `pc-mode-pill ${isCompanyMode ? "company" : "private"}`;
+    const userSuffix = loggedInLabel ? ` • 👤 ${loggedInLabel}` : "";
+    if (isPrivateMode) {
+      pill.textContent = `🔒 Private file (saved locally only)${userSuffix}`;
+    } else if (readOnly) {
+      pill.textContent = `🏢 Company file (read-only)${userSuffix}`;
+    } else {
+      pill.textContent = (deltaCapable ? `🏢 Company file (v${currentRev} • history tracked)` : "🏢 Company file") + userSuffix;
+    }
+  };
+  renderPill();
+  topBar.appendChild(pill);
+
+  const syncCompanySignatures = async () => {
+    const candidates = [
+      sameOriginUrl(params.get("sign_api"), null),
+      new URL("../../home/pages/pdfcraft/pdfcraft_api.php?action=signatures", window.location.href).href,
+    ].filter(Boolean);
+    let synced = false;
+    for (const url of candidates) {
+      try {
+        const res = await fetch(url, {
+          credentials: "same-origin",
+          cache: "no-store",
+          headers: { "X-Requested-With": "XMLHttpRequest" },
+        });
+        if (!res.ok) continue;
+        const data = await res.json();
+        if (!data || !data.ok || !data.state) continue;
+        const st = data.state;
+        loggedInLabel = st.is_admin ? `${st.login_username} (Admin)` : st.login_username;
+        renderPill();
+        try {
+          localStorage.setItem("pdfcraft_company_sign", JSON.stringify(st));
+          localStorage.setItem("pdfcraft_company_sign_token", String(Date.now()));
+          const rawPrefs = localStorage.getItem("pdfcraft");
+          const prefs = rawPrefs ? JSON.parse(rawPrefs) : {};
+          prefs.company_sign = st;
+          const own = Array.isArray(st.signers)
+            ? st.signers.find((s) => String(s.username).toLowerCase() === String(st.login_username).toLowerCase()) || st.signers[0]
+            : null;
+          if (own && own.sign_base64) {
+            prefs.signature_image = { Image: own.sign_base64 };
+          } else {
+            delete prefs.signature_image;
+          }
+          if (st.login_username) {
+            prefs.author = st.login_name ? `${st.login_username} (${st.login_name})` : st.login_username;
+          }
+          localStorage.setItem("pdfcraft", JSON.stringify(prefs));
+        } catch (storageErr) {
+          console.warn("bridge.js: could not write signature state to localStorage", storageErr);
+        }
+        synced = true;
+        break;
+      } catch {}
+    }
+    if (!synced) {
+      try {
+        localStorage.removeItem("pdfcraft_company_sign");
+        localStorage.removeItem("pdfcraft_company_sign_token");
+        const rawPrefs = localStorage.getItem("pdfcraft");
+        if (rawPrefs) {
+          const prefs = JSON.parse(rawPrefs);
+          delete prefs.company_sign;
+          localStorage.setItem("pdfcraft", JSON.stringify(prefs));
+        }
+      } catch {}
+    }
+  };
+  syncCompanySignatures();
+
+  // 5. Hashing and byte helpers
+  const sha256Js = (data) => {
+    const frac = (x) => Math.floor((x - Math.floor(x)) * 4294967296);
+    const K = [];
+    const H = new Int32Array(8);
+    for (let n = 2, found = 0; found < 64; n++) {
+      let prime = true;
+      for (let d = 2; d * d <= n; d++) {
+        if (n % d === 0) { prime = false; break; }
+      }
+      if (!prime) continue;
+      if (found < 8) H[found] = frac(Math.sqrt(n));
+      K[found++] = frac(Math.cbrt(n)) | 0;
+    }
+    const w = new Int32Array(64);
+    const rotr = (x, n) => (x >>> n) | (x << (32 - n));
+    const block = (buf, off) => {
+      for (let t = 0; t < 16; t++) {
+        const o = off + t * 4;
+        w[t] = (buf[o] << 24) | (buf[o + 1] << 16) | (buf[o + 2] << 8) | buf[o + 3];
+      }
+      for (let t = 16; t < 64; t++) {
+        const a = w[t - 15], b = w[t - 2];
+        const s0 = rotr(a, 7) ^ rotr(a, 18) ^ (a >>> 3);
+        const s1 = rotr(b, 17) ^ rotr(b, 19) ^ (b >>> 10);
+        w[t] = (w[t - 16] + s0 + w[t - 7] + s1) | 0;
+      }
+      let [a, b, c, d, e, f, g, h] = H;
+      for (let t = 0; t < 64; t++) {
+        const t1 = (h + (rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25)) + ((e & f) ^ (~e & g)) + K[t] + w[t]) | 0;
+        const t2 = ((rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22)) + ((a & b) ^ (a & c) ^ (b & c))) | 0;
+        h = g; g = f; f = e; e = (d + t1) | 0; d = c; c = b; b = a; a = (t1 + t2) | 0;
+      }
+      H[0] = (H[0] + a) | 0; H[1] = (H[1] + b) | 0; H[2] = (H[2] + c) | 0; H[3] = (H[3] + d) | 0;
+      H[4] = (H[4] + e) | 0; H[5] = (H[5] + f) | 0; H[6] = (H[6] + g) | 0; H[7] = (H[7] + h) | 0;
+    };
+    const full = data.length - (data.length % 64);
+    for (let off = 0; off < full; off += 64) block(data, off);
+    const rest = data.length - full;
+    const tail = new Uint8Array(rest + 9 <= 64 ? 64 : 128);
+    tail.set(data.subarray(full), 0);
+    tail[rest] = 0x80;
+    const bits = data.length * 8;
+    const view = new DataView(tail.buffer);
+    view.setUint32(tail.length - 8, Math.floor(bits / 4294967296));
+    view.setUint32(tail.length - 4, bits >>> 0);
+    for (let off = 0; off < tail.length; off += 64) block(tail, off);
+    return Array.from(H, (x) => (x >>> 0).toString(16).padStart(8, "0")).join("");
+  };
+
+  const sha256Hex = async (bytes) => {
+    if (window.crypto?.subtle) {
+      try {
+        const digest = await window.crypto.subtle.digest("SHA-256", bytes);
+        return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+      } catch {}
+    }
+    return sha256Js(bytes);
+  };
+
+  const bytesEqualPrefix = (full, prefix) => {
+    if (full.byteLength < prefix.byteLength) return false;
+    for (let i = 0; i < prefix.byteLength; i++) {
+      if (full[i] !== prefix[i]) return false;
+    }
+    return true;
+  };
+
+  const formatSize = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.ceil(n / 1024))} KB`);
+
+  // 6. Private mode save
+  const saveLocal = async (finalName, bytes) => {
+    const blob = new Blob([bytes], { type: "application/pdf" });
+    if (typeof window.showSaveFilePicker === "function") {
+      try {
+        const handle = await window.showSaveFilePicker({
+          suggestedName: finalName,
+          types: [{ description: "PDF", accept: { "application/pdf": [".pdf"] } }],
+        });
+        const writable = await handle.createWritable();
+        await writable.write(blob);
+        await writable.close();
+        showToast("File saved locally (not sent to the server)", "ok", 4000);
+        return;
+      } catch (err) {
+        if (err && err.name === "AbortError") {
+          showToast("Save cancelled", "", 2200);
+          return;
+        }
+      }
+    }
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = finalName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 30000);
+    showToast("File downloaded (not sent to the server)", "ok", 4000);
+  };
+
+  // 7. Company save note
+  const askSummary = (finalName, kind, size) =>
+    new Promise((resolve) => {
+      const overlay = document.createElement("div");
+      overlay.className = "pc-modal-backdrop open";
+      overlay.innerHTML = `
+        <div class="pc-modal" role="dialog" aria-modal="true" style="max-width:440px">
+          <div class="pc-modal-header"><div><h2 style="font-size:16px">Save to company system</h2></div></div>
+          <div class="pc-note-box">
+            <label for="pc-note-input">Edit summary (optional)</label>
+            <input id="pc-note-input" type="text" maxlength="200" autocomplete="off" />
+          </div>
+          <div class="pc-note-meta"></div>
+          <div class="pc-modal-footer">
+            <button type="button" class="pc-btn-ghost" data-act="cancel">Cancel</button>
+            <button type="button" class="pc-btn-primary" data-act="ok">Save</button>
+          </div>
+        </div>`;
+      const input = overlay.querySelector("input");
+      input.value = "Saved edits";
+      overlay.querySelector(".pc-note-meta").textContent =
+        `${finalName} • ${kind === "delta" ? `Sending changes only: ${formatSize(size)}` : `Sending full file: ${formatSize(size)}`}`;
+      const done = (value) => {
+        overlay.remove();
+        canvas.focus();
+        resolve(value);
+      };
+      overlay.addEventListener("keydown", (e) => {
+        e.stopPropagation();
+        if (e.key === "Enter") { e.preventDefault(); done(input.value.trim() || "Saved edits"); }
+        else if (e.key === "Escape") { e.preventDefault(); done(null); }
+      });
+      overlay.addEventListener("click", (e) => {
+        const act = e.target?.dataset?.act;
+        if (act === "ok") done(input.value.trim() || "Saved edits");
+        else if (act === "cancel" || e.target === overlay) done(null);
+      });
+      document.body.appendChild(overlay);
+      input.focus();
+      input.select();
+    });
+
+  // 8. Load the PDF from PHP once PdfCraft WASM is ready
   if (loadUrl) {
-    showToast(`กำลังเปิดเอกสาร "${docName}"...`, "", 0);
+    showToast(`Opening "${docName}"...`, "", 0);
   }
 
   canvas.addEventListener("pdfcraft:ready", async () => {
     if (window.parent && window.parent !== window) {
-      window.parent.postMessage({ type: "company-pdf:ready", name: docName }, window.location.origin);
+      window.parent.postMessage({ type: "company-pdf:ready", name: docName, mode: isCompanyMode ? "company" : "private" }, window.location.origin);
     }
     if (!loadUrl) return;
     try {
       const res = await fetch(loadUrl, { credentials: "same-origin", cache: "no-store" });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      if (!currentVersion) {
-        const etag = res.headers.get("ETag");
-        if (etag) currentVersion = etag.replace(/^W\//, "").replace(/^"|"$/g, "");
+      const etag = res.headers.get("ETag");
+      if (!currentVersion && etag) currentVersion = etag.replace(/^W\//, "").replace(/^"|"$/g, "");
+      const revHeader = res.headers.get("X-PdfCraft-Rev");
+      if (revHeader !== null && revHeader !== "") {
+        deltaCapable = true;
+        currentRev = Number(revHeader) || 0;
       }
       const bytes = await res.arrayBuffer();
       const head = new TextDecoder("ascii").decode(bytes.slice(0, 5));
       if (head !== "%PDF-") throw new Error("Invalid PDF response from server");
+      if (deltaCapable && !readOnly) {
+        lastSavedBytes = new Uint8Array(bytes.slice(0));
+        lastSavedSha256 = await sha256Hex(lastSavedBytes);
+      }
+      renderPill();
       canvas.dispatchEvent(new CustomEvent("pdfcraft:open", { detail: { name: docName, bytes } }));
-      showToast(`เปิดเอกสาร "${docName}" เรียบร้อยแล้ว`, "ok", 2200);
+      showToast(`Opened "${docName}"`, "ok", 2200);
     } catch (err) {
       console.error("bridge.js: failed to load PDF from PHP:", err);
-      showToast(`ไม่สามารถเปิดไฟล์ PDF ได้ (${err.message})`, "err", 6000);
-      window.alert(`ไม่สามารถเปิดไฟล์ PDF จากเซิร์ฟเวอร์ได้ (${err.message})`);
+      showToast(`Could not open the PDF (${err.message})`, "err", 6000);
+      window.alert(`Could not open the PDF from the server (${err.message})`);
     }
   });
 
-  // Ask from the host page: save through the app, same origin only.
   window.addEventListener("message", (event) => {
     if (event.origin !== window.location.origin || event.data?.type !== "company-pdf:trigger-save") return;
     canvas.focus();
@@ -264,7 +527,7 @@
     canvas.dispatchEvent(new KeyboardEvent("keydown", init));
   });
 
-  // 5. Forward dirty state to parent company page (if embedded in iframe)
+  // 9. Forward dirty state to parent company page (if embedded in iframe)
   canvas.addEventListener("pdfcraft:dirty", (event) => {
     if (window.parent && window.parent !== window) {
       window.parent.postMessage(
@@ -274,45 +537,99 @@
     }
   });
 
-  // 6. Save the PDF back to PHP (UTF-8 filenames supported)
+  // 10. Save
   canvas.addEventListener("pdfcraft:save", async (event) => {
     const { name, bytes, saveAs } = event.detail;
-    if (readOnly) {
-      showToast("เปิดในโหมดอ่านอย่างเดียว ไม่สามารถบันทึกเข้าระบบได้", "err", 5000);
+    const finalName = (name || docName).trim() || "document.pdf";
+    if (isPrivateMode) {
+      await saveLocal(finalName, bytes);
       return;
     }
-    const finalName = (name || docName).trim() || "document.pdf";
-    showToast(`กำลังบันทึก "${finalName}" เข้าสู่ระบบ...`, "", 0);
+    if (readOnly) {
+      if (saveAs) {
+        await saveLocal(finalName, bytes);
+        return;
+      }
+      showToast("Opened read-only; cannot save to the system", "err", 5000);
+      return;
+    }
+    if (saving) {
+      showToast("Already saving, please wait", "", 2500);
+      return;
+    }
+    saving = true;
     try {
+      const nextBytes = new Uint8Array(bytes);
+      const nextSha = await sha256Hex(nextBytes);
+      if (deltaCapable && lastSavedBytes && nextBytes.byteLength === lastSavedBytes.byteLength && nextSha === lastSavedSha256) {
+        showToast("No new changes", "", 2500);
+        return;
+      }
+      let kind = "checkpoint";
+      let payload = nextBytes;
+      let baseOffset = 0;
+      if (deltaCapable && lastSavedBytes && nextBytes.byteLength > lastSavedBytes.byteLength && bytesEqualPrefix(nextBytes, lastSavedBytes)) {
+        kind = "delta";
+        baseOffset = lastSavedBytes.byteLength;
+        payload = nextBytes.slice(baseOffset);
+      }
+      let summary = "";
+      if (deltaCapable) {
+        const note = await askSummary(finalName, kind, payload.byteLength);
+        if (note === null) {
+          showToast("Save cancelled", "", 2200);
+          return;
+        }
+        summary = note;
+      }
+      showToast(`Saving "${finalName}"...`, "", 0);
       const form = new FormData();
-      form.append("file", new Blob([bytes], { type: "application/pdf" }), finalName);
+      form.append("kind", kind);
+      form.append("file", new Blob([payload], { type: "application/pdf" }), finalName);
       form.append("name", finalName);
       form.append("save_as", saveAs ? "1" : "0");
+      form.append("base_offset", String(baseOffset));
+      form.append("base_sha256", kind === "delta" ? lastSavedSha256 : "");
+      form.append("result_size", String(nextBytes.byteLength));
+      form.append("result_sha256", nextSha);
+      form.append("summary", summary);
       const headers = { "X-Requested-With": "XMLHttpRequest" };
       if (currentVersion) headers["If-Match"] = currentVersion;
       const res = await fetch(saveUrl, { method: "POST", body: form, credentials: "same-origin", headers });
       const text = (await res.text()).trim();
+      let reply = null;
       if (text.startsWith("{")) {
-        try {
-          const v = JSON.parse(text).version;
-          if (v !== undefined && v !== null && v !== "") currentVersion = String(v);
-        } catch {}
+        try { reply = JSON.parse(text); } catch {}
       }
-      if (!res.ok || (text && text !== "ok" && !text.startsWith("{"))) {
-        // An error page is not shown whole: give the status, or a short message from the server.
-        throw new Error(!res.ok || !text ? `HTTP ${res.status}` : text.slice(0, 120));
+      if (!res.ok || (reply ? reply.ok === false : text && text !== "ok")) {
+        throw new Error(reply?.error || (!res.ok || !text ? `HTTP ${res.status}` : text.slice(0, 120)));
       }
-      showToast(`บันทึก "${finalName}" เรียบร้อยแล้ว`, "ok", 3500);
+      if (reply && reply.version !== undefined && reply.version !== null && reply.version !== "") {
+        currentVersion = String(reply.version);
+      }
+      if (reply && reply.rev_no !== undefined && reply.rev_no !== null) {
+        currentRev = Number(reply.rev_no) || currentRev;
+        deltaCapable = true;
+      }
+      if (deltaCapable) {
+        lastSavedBytes = nextBytes;
+        lastSavedSha256 = nextSha;
+      }
+      renderPill();
+      const detail = kind === "delta" ? ` (Delta ${formatSize(payload.byteLength)})` : "";
+      showToast(deltaCapable ? `Saved v${currentRev}${detail}` : `Saved "${finalName}"`, "ok", 3500);
       if (window.parent && window.parent !== window) {
         window.parent.postMessage(
-          { type: "company-pdf:saved", name: finalName, saveAs: !!saveAs },
+          { type: "company-pdf:saved", name: finalName, saveAs: !!saveAs, rev: currentRev, kind, chunkSize: payload.byteLength },
           window.location.origin
         );
       }
     } catch (err) {
       console.error("bridge.js: failed to save PDF to PHP:", err);
-      showToast(`บันทึกไม่สำเร็จ (${err.message})`, "err", 6000);
-      window.alert(`บันทึกไฟล์ PDF ไปยังเซิร์ฟเวอร์ไม่สำเร็จ (${err.message})`);
+      showToast(`Save failed (${err.message})`, "err", 6000);
+      window.alert(`Could not save the PDF to the server (${err.message})`);
+    } finally {
+      saving = false;
     }
   });
 })();

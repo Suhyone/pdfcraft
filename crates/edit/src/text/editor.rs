@@ -50,9 +50,15 @@ pub fn text_editor_fonts(doc: &Document, page: usize) -> Result<Vec<TextEditorFo
             choice_only: false,
         });
     }
-    // The approved full face follows all source subsets in the editor's font stack. It can
-    // display newly inserted glyphs before Apply without changing the source text's face.
-    let source_faces: Vec<_> = result.iter().map(|p| p.face.clone()).collect();
+    // Collect faces from all page fonts (including non-embedded ones) for approved replacements.
+    let mut source_faces = Vec::new();
+    for (_, font) in fonts.iter().take(128) {
+        let Some(font) = doc.dict(font) else { continue };
+        let face = pdfcraft_fonts::pdf::base_font_name(doc, &font).rsplit('+').next().unwrap_or_default().to_owned();
+        if !face.is_empty() && !source_faces.contains(&face) {
+            source_faces.push(face);
+        }
+    }
     for face in source_faces {
         for full in pdfcraft_fonts::embedding::matching_faces(&face) {
             if full.bytes.len() > budget || result.iter().any(|p| p.resource == format!("PCApproved{}", full.name())) {
@@ -63,7 +69,7 @@ pub fn text_editor_fonts(doc: &Document, page: usize) -> Result<Vec<TextEditorFo
                 resource: format!("PCApproved{}", full.name()),
                 face: face.clone(),
                 bytes: full.bytes.to_vec(),
-                choice_only: false,
+                choice_only: true,
             });
         }
     }
