@@ -15595,3 +15595,49 @@ fn thai_paragraphs_break_the_row_on_unicode_row_breaks() {
         assert_eq!(rows(&doc), ["กข", "ค"], "matching U+{:04X}", u32::from(separator));
     }
 }
+
+#[test]
+fn arial_narrow_subset_keeps_narrow_face() {
+    let faces = pdfcraft_fonts::embedding::matching_faces("ABCDEF+ArialNarrow");
+    assert!(!faces.is_empty());
+    assert!(faces.iter().all(|f| f.family == "ArialNarrow"));
+}
+
+#[test]
+fn unknown_narrow_subset_auto_calibrates_horizontal_scale() {
+    let mut doc = text_page("BT /F1 12 Tf 72 700 Td (ABCDE) Tj ET");
+    let mut enc = Dict::new();
+    enc.set(b"Type".to_vec(), Object::name("Encoding"));
+    enc.set(
+        b"Differences".to_vec(),
+        Object::Array(vec![
+            Object::Int(65),
+            Object::name("A"),
+            Object::name("B"),
+            Object::name("C"),
+            Object::name("D"),
+            Object::name("E"),
+        ]),
+    );
+    let mut font = Dict::new();
+    font.set(b"Type".to_vec(), Object::name("Font"));
+    font.set(b"Subtype".to_vec(), Object::name("Type1"));
+    font.set(b"BaseFont".to_vec(), Object::name("ABCDEF+WeirdCADNarrow"));
+    font.set(b"Encoding".to_vec(), Object::Dict(enc));
+    font.set(b"FirstChar".to_vec(), Object::Int(65));
+    font.set(b"LastChar".to_vec(), Object::Int(90));
+    font.set(b"Widths".to_vec(), Object::Array(vec![Object::Int(300); 26]));
+    doc.set(pdfcraft_cos::ObjRef::new(5, 0), Object::Dict(font));
+
+    let lines_before = text::text_lines(&doc, 0).unwrap();
+    text::rewrite_block(&mut doc, 0, 0, Some("ABCDE\n9"), &BlockStyle::default()).unwrap();
+
+    let content = page_content_bytes(&doc, 0);
+    let ops = pdfcraft_content::parse(&content).ops;
+    let tz_values: Vec<f64> = ops.iter().filter(|op| op.op == b"Tz").filter_map(|op| op.num(0)).collect();
+    assert!(
+        tz_values.iter().any(|&v| v < 90.0),
+        "expected Tz < 90.0 for substituted narrow subset, got {tz_values:?}\nlines_before: {lines_before:?}\ncontent:\n{}",
+        String::from_utf8_lossy(&content)
+    );
+}

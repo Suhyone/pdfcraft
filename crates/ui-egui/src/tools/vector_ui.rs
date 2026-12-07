@@ -53,6 +53,8 @@ pub struct VectorEditState {
     pub(crate) body: Option<BodyGrab>,
     /// The 8-handle resize currently being dragged.
     pub(crate) resize: Option<ResizeGrab>,
+    /// True when picked up by a single click (hides the small capture region box).
+    pub from_click: bool,
 }
 
 /// A body held by the pointer: `Some(i)` for one path, `None` for the group box.
@@ -74,7 +76,7 @@ pub(crate) struct ResizeGrab {
 impl VectorEditState {
     pub fn new(page: usize, region: [f64; 4], paths: Vec<VectorPath>, generation: u64) -> Self {
         let connectors = pdfcraft_engine::connectors(&paths);
-        Self { page, region, paths, generation, selected: None, grab: None, connectors, snapshot: Vec::new(), body: None, resize: None }
+        Self { page, region, paths, generation, selected: None, grab: None, connectors, snapshot: Vec::new(), body: None, resize: None, from_click: false }
     }
 
     /// The callout whose leader is picked-up path `index`.
@@ -291,16 +293,6 @@ pub(crate) fn hit(xf: &PageXform, info: &DocInfo, page: usize, view: &DocView, p
     if !xf.rect.contains(p) {
         return None;
     }
-    if has_resize_box(state)
-        && let Some((target, bbox)) = active_bbox(state)
-    {
-        let rect = Rect::from_two_pos(to_screen(xf, info, page, [bbox[0], bbox[1]]), to_screen(xf, info, page, [bbox[2], bbox[3]]));
-        for (hx, hy) in HANDLES {
-            if handle_pos(rect, (hx, hy)).distance(p) <= GRAB {
-                return Some(Hit::new(Owner::VectorResize { path: target, hx, hy }, Layer::Handle, resize_cursor(hx, hy)));
-            }
-        }
-    }
     let mut best: Option<(f32, usize, usize, VectorHandle)> = None;
     for (pi, path) in state.paths.iter().enumerate() {
         let bonus = if state.selected == Some(pi) { 0.5 } else { 0.0 };
@@ -308,6 +300,22 @@ pub(crate) fn hit(xf: &PageXform, info: &DocInfo, page: usize, view: &DocView, p
             let d = to_screen(xf, info, page, pt).distance(p);
             if d <= GRAB && best.is_none_or(|b| d - bonus < b.0) {
                 best = Some((d - bonus, pi, si, h));
+            }
+        }
+    }
+    // WHY: open-path endpoints coincide with 8-handle resize corners on lines/arrows; let users grab endpoints first.
+    if let Some((_, path, seg, handle)) = best
+        && state.paths.get(path).is_some_and(|vp| !vp.closed && !matches!(vp.segments.last(), Some(PathSeg::Close)))
+    {
+        return Some(Hit::new(Owner::VectorNode { path, seg, handle }, Layer::Handle, egui::CursorIcon::Grab));
+    }
+    if has_resize_box(state)
+        && let Some((target, bbox)) = active_bbox(state)
+    {
+        let rect = Rect::from_two_pos(to_screen(xf, info, page, [bbox[0], bbox[1]]), to_screen(xf, info, page, [bbox[2], bbox[3]]));
+        for (hx, hy) in HANDLES {
+            if handle_pos(rect, (hx, hy)).distance(p) <= GRAB {
+                return Some(Hit::new(Owner::VectorResize { path: target, hx, hy }, Layer::Handle, resize_cursor(hx, hy)));
             }
         }
     }
@@ -500,6 +508,30 @@ pub(crate) fn page_input(resp: &egui::Response, ptr: &PagePointer, at: PageRef<'
             PagePress::Mine(_) | PagePress::Elsewhere => {}
         }
     }
+    // Double click on an interior bend point: remove that bend vertex.
+    if resp.double_clicked()
+        && let PagePress::Mine(Owner::VectorNode { path: pi, seg, handle: VectorHandle::Endpoint }) = press
+        && let Some(state) = view.vector_edit.as_mut().filter(|s| s.page == page)
+    {
+        let conn = state.connector_of_leader(pi).cloned();
+        state.snapshot = match &conn {
+            Some(c) => callout::snapshot(&state.paths, std::slice::from_ref(c), false),
+            None => state.paths.get(pi).map(|p| vec![(pi, p.clone())]).unwrap_or_default(),
+        };
+        if state.paths.get_mut(pi).is_some_and(|p| callout::remove_corner(p, seg)) {
+            if let Some(c) = conn.as_ref() {
+                callout::follow_head(&mut state.paths, &state.snapshot, c);
+            }
+            let patches = callout::patches(&state.paths, &state.snapshot);
+            state.grab = None;
+            state.snapshot.clear();
+            if !patches.is_empty() {
+                view.pending_edit = Some(Edit::EditVectors { page, edits: VectorEdits { patches, ..Default::default() } });
+            }
+            return;
+        }
+        state.snapshot.clear();
+    }
     // Triple click on a bent callout: back to a straight line.
     if resp.triple_clicked()
         && press == PagePress::Free
@@ -616,7 +648,8 @@ fn paint_angle_badge(painter: &egui::Painter, at: Pos2, from: [f64; 2], to: [f64
     if dx.hypot(dy) <= 1e-6 {
         return;
     }
-    let deg = dy.atan2(dx).to_degrees();
+    let raw_deg = dy.atan2(dx).to_degrees();
+    let deg = if raw_deg.abs() < 0.05 { 0.0 } else { raw_deg };
     let text = format!("{deg:.1}°");
     let galley = painter.layout_no_wrap(text, crate::theme::regular(11.0), Color32::WHITE);
     let pos = at + egui::vec2(10.0, -galley.size().y - 8.0);
@@ -629,14 +662,16 @@ fn paint_angle_badge(painter: &egui::Painter, at: Pos2, from: [f64; 2], to: [f64
 /// handles joined to their end points by dashed tangents.
 pub(crate) fn paint(painter: &egui::Painter, xf: &PageXform, info: &DocInfo, page: usize, view: &DocView) {
     let Some(state) = view.vector_edit.as_ref().filter(|s| s.page == page) else { return };
-    let (a, b) = (to_screen(xf, info, page, [state.region[0], state.region[1]]), to_screen(xf, info, page, [state.region[2], state.region[3]]));
-    let region = Rect::from_two_pos(a, b);
-    painter.extend(Shape::dashed_line(
-        &[region.left_top(), region.right_top(), region.right_bottom(), region.left_bottom(), region.left_top()],
-        Stroke::new(1.0, BLUE),
-        5.0,
-        4.0,
-    ));
+    if !state.from_click {
+        let (a, b) = (to_screen(xf, info, page, [state.region[0], state.region[1]]), to_screen(xf, info, page, [state.region[2], state.region[3]]));
+        let region = Rect::from_two_pos(a, b);
+        painter.extend(Shape::dashed_line(
+            &[region.left_top(), region.right_top(), region.right_bottom(), region.left_bottom(), region.left_top()],
+            Stroke::new(1.0, BLUE),
+            5.0,
+            4.0,
+        ));
+    }
     for (pi, path) in state.paths.iter().enumerate() {
         let selected = state.selected == Some(pi);
         let stroke = Stroke::new(if selected { 2.5 } else { 1.5 }, if selected { BLUE } else { BLUE.gamma_multiply(0.6) });
@@ -775,6 +810,7 @@ impl crate::PdfCraftApp {
             Ok(paths) => {
                 let mut state = VectorEditState::new(page, region, paths, generation);
                 if click {
+                    state.from_click = true;
                     state.selected = Some(0);
                 }
                 if let Some(view) = self.views.get_mut(index) {

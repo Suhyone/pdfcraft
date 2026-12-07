@@ -184,6 +184,7 @@ impl PdfCraftApp {
             custom_shortcuts: panels::tools::default_shortcuts(),
             customizing_shortcuts: false,
             company_sign: fill_sign::CompanySignState::default(),
+            extra_fonts_token: String::new(),
             toast: None,
             toast_script: None,
             script_messages: std::collections::VecDeque::new(),
@@ -590,6 +591,38 @@ impl eframe::App for PdfCraftApp {
 }
 
 impl PdfCraftApp {
+    #[cfg(target_arch = "wasm32")]
+    fn poll_extra_fonts_from_storage(&mut self) {
+        use base64::Engine as _;
+
+        #[derive(serde::Deserialize)]
+        struct ExtraFontEntry {
+            #[allow(dead_code)]
+            name: String,
+            base64: String,
+        }
+
+        let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok()).flatten() else {
+            return;
+        };
+        let token = storage.get_item("pdfcraft_extra_fonts_token").ok().flatten().unwrap_or_default();
+        if token.is_empty() || token == self.extra_fonts_token {
+            return;
+        }
+        self.extra_fonts_token = token;
+        let Some(raw) = storage.get_item("pdfcraft_extra_fonts").ok().flatten() else {
+            return;
+        };
+        let Ok(entries) = serde_json::from_str::<Vec<ExtraFontEntry>>(&raw) else {
+            return;
+        };
+        for entry in entries {
+            if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(&entry.base64) {
+                let _ = pdfcraft_engine::register_extra_font(bytes);
+            }
+        }
+    }
+
     fn logic_unguarded(&mut self, ctx: &egui::Context) {
         #[cfg(test)]
         self.injected_panic(crate::frame_guard::FramePart::Logic);
@@ -599,7 +632,10 @@ impl PdfCraftApp {
         #[cfg(not(target_arch = "wasm32"))]
         self.window_state.repair(ctx);
         #[cfg(target_arch = "wasm32")]
-        fill_sign::poll_company_sign_from_storage(self);
+        {
+            fill_sign::poll_company_sign_from_storage(self);
+            self.poll_extra_fonts_from_storage();
+        }
         self.dialog_epoch();
         // Notices raised outside `ui` (opened files, OS events, the control channel) translate too.
         let lang = i18n::Lang::from_pref(&self.language);

@@ -594,6 +594,10 @@ fn validate_contextual_rows(rows: &[Vec<StyledChar>], kept: &[bool]) -> Result<(
     Ok(())
 }
 
+fn is_changed_face(style: &BlockStyle, overrides: &HashMap<usize, &RangeStyle>, index: usize) -> bool {
+    style.resource.is_some() || overrides.get(&index).is_some_and(|range| range.family.is_some() || range.resource.is_some())
+}
+
 fn calibration_factors(
     lines: &[TextLine],
     metrics: &std::collections::BTreeMap<String, Metrics>,
@@ -613,8 +617,7 @@ fn calibration_factors(
                 source.origin.state.word_spacing,
             ) * source.origin.state.scale
                 * across(source);
-            let changed_face =
-                style.resource.is_some() || overrides.get(&index).is_some_and(|range| range.family.is_some() || range.resource.is_some());
+            let changed_face = is_changed_face(style, overrides, index);
             let factor = if nominal > 0.0 && !changed_face { ((source.rect[2] - source.rect[0]) / nominal).clamp(0.5, 2.0) } else { 1.0 };
             calibration.insert(index, factor);
         }
@@ -1706,14 +1709,36 @@ pub(crate) fn rewrite_styled_block(
     };
     let mut calibration = calibration_factors(lines, &metrics, style, &overrides, space_of);
     fit_to_phrase(&mut calibration, lines, phrase_size);
+    let sub_cal_of = |source: &TextLine, index: usize, ch: char, font_name: &str, space_w: f64| -> Option<f64> {
+        let is_sub = font_name.starts_with("company-fallback:") || (font_name.starts_with("PCEd") && !ch.is_whitespace());
+        if is_changed_face(style, &overrides, index) || font_name == source.font || !is_sub {
+            return None;
+        }
+        let m_sub = metrics.get(font_name)?;
+        let fallback_nominal = source_width(
+            m_sub,
+            &source.text,
+            size_of(source, index),
+            space_w,
+            source.origin.state.char_spacing,
+            source.origin.state.word_spacing,
+        ) * across(source);
+        let target_w = source.rect[2] - source.rect[0];
+        if fallback_nominal > 0.0 && target_w > 0.0 {
+            Some((target_w / fallback_nominal).clamp(0.55, 1.5))
+        } else {
+            None
+        }
+    };
     let advance = |item: &(char, usize, String)| -> f64 {
         let source = lines.get(item.1).unwrap_or(first);
         let Some(m) = metrics.get(&item.2) else { return 0.0 };
+        let space_w = space_of(&item.2, m);
         source_width(
             m,
             &item.0.to_string(),
             size_of(source, item.1),
-            space_of(&item.2, m),
+            space_w,
             overrides
                 .get(&item.1)
                 .and_then(|r| r.char_spacing)
@@ -1722,7 +1747,7 @@ pub(crate) fn rewrite_styled_block(
             source.origin.state.word_spacing,
         ) * overrides.get(&item.1).and_then(|r| r.scale).or(style.scale).map_or(source.origin.state.scale, |s| (s / 100.0).clamp(0.1, 10.0))
             * across(source)
-            * calibration.get(&item.1).copied().unwrap_or(1.0)
+            * sub_cal_of(source, item.1, item.0, &item.2, space_w).unwrap_or_else(|| calibration.get(&item.1).copied().unwrap_or(1.0))
     };
     let measure = |items: &[(char, usize, String)]| -> Result<f64, EditError> {
         let mut width = 0.0;
@@ -1875,7 +1900,9 @@ pub(crate) fn rewrite_styled_block(
                 state.scale = (s / 100.0).clamp(0.1, 10.0);
             }
             if !shaped_runs.contains_key(&(row_index, pos)) {
-                state.scale *= calibration.get(&item.1).copied().unwrap_or(1.0);
+                let space_w = spaces.borrow().get(&item.2).copied().unwrap_or_else(|| source_space(doc, &fonts, m));
+                let cal = sub_cal_of(source, item.1, item.0, &item.2, space_w).unwrap_or_else(|| calibration.get(&item.1).copied().unwrap_or(1.0));
+                state.scale *= cal;
             }
             if let Some([r, g, b]) = overrides.get(&item.1).and_then(|r| r.color).or(style.color) {
                 state.fill = vec![Op::new("rg", vec![n(r), n(g), n(b)])];

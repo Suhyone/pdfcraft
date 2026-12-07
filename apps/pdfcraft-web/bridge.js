@@ -336,6 +336,33 @@
   };
   syncCompanySignatures();
 
+  const syncExtraFonts = async () => {
+    const candidates = [
+      sameOriginUrl(params.get("fonts_api"), null),
+      new URL("../../home/pages/pdfcraft/pdfcraft_api.php?action=fonts", window.location.href).href,
+    ].filter(Boolean);
+    for (const url of candidates) {
+      try {
+        const res = await fetch(url, {
+          credentials: "same-origin",
+          cache: "no-store",
+          headers: { "X-Requested-With": "XMLHttpRequest" },
+        });
+        if (!res.ok) continue;
+        const data = await res.json();
+        if (!data || !data.ok || !Array.isArray(data.fonts)) continue;
+        try {
+          localStorage.setItem("pdfcraft_extra_fonts", JSON.stringify(data.fonts));
+          localStorage.setItem("pdfcraft_extra_fonts_token", String(Date.now()));
+        } catch (storageErr) {
+          console.warn("bridge.js: could not write extra fonts to localStorage", storageErr);
+        }
+        break;
+      } catch {}
+    }
+  };
+  syncExtraFonts();
+
   // 5. Hashing and byte helpers
   const sha256Js = (data) => {
     const frac = (x) => Math.floor((x - Math.floor(x)) * 4294967296);

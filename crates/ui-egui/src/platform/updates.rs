@@ -10,7 +10,30 @@ use craft_update::{CheckResultDialog, CheckResultResponse};
 use crate::PdfCraftApp;
 
 /// Where every PdfCraft release is listed.
-pub const RELEASES_PAGE: &str = "https://github.com/storytold/pdfcraft/releases";
+pub const RELEASES_PAGE: &str = "https://qaqc.bjc1994.com:4430/bjchi/home/dashboard.php?mod=pages/pdfcraft/launcher&class=program";
+const BJCHI_VERSION: &str = "0.21.1-bjchi.1";
+const BJCHI_MANIFEST_URL: &str = "https://qaqc.bjc1994.com:4430/bjchi/program/pdfcraft/version.json";
+const BJCHI_DOWNLOAD_URL: &str = "https://qaqc.bjc1994.com:4430/bjchi/program/pdfcraft/pdfcraft.zip";
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Debug, serde::Deserialize)]
+struct BjchiManifest {
+    version: String,
+    #[serde(default)]
+    download_url: String,
+    #[serde(default)]
+    notes: String,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Debug)]
+enum BjchiUpdateState {
+    Idle,
+    Checking { manual: bool },
+    Available(BjchiManifest),
+    UpToDate,
+    Error(String),
+}
 
 /// Stands in for the network in tests.
 #[cfg(not(target_arch = "wasm32"))]
@@ -27,6 +50,12 @@ pub(crate) struct Updates {
     startup_check: bool,
     #[cfg(not(target_arch = "wasm32"))]
     check_requested: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    has_test_source: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    bjchi_state: BjchiUpdateState,
+    #[cfg(not(target_arch = "wasm32"))]
+    bjchi_rx: Option<std::sync::mpsc::Receiver<Result<BjchiManifest, String>>>,
     /// How many times `on_exit` called [`Updates::exiting`].
     #[cfg(test)]
     exits: u32,
@@ -42,7 +71,7 @@ impl Updates {
     pub(crate) fn prompt_open(&self) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            self.updater.prompt_open()
+            self.updater.prompt_open() || matches!(self.bjchi_state, BjchiUpdateState::Available(_))
         }
         #[cfg(target_arch = "wasm32")]
         {
@@ -61,6 +90,12 @@ impl Default for Updates {
             startup_check: false,
             #[cfg(not(target_arch = "wasm32"))]
             check_requested: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            has_test_source: cfg!(test),
+            #[cfg(not(target_arch = "wasm32"))]
+            bjchi_state: BjchiUpdateState::Idle,
+            #[cfg(not(target_arch = "wasm32"))]
+            bjchi_rx: None,
             #[cfg(test)]
             exits: 0,
             #[cfg(test)]
@@ -119,6 +154,7 @@ impl PdfCraftApp {
     /// Replaces the network with `source` (tests).
     #[cfg(not(target_arch = "wasm32"))]
     pub fn set_update_source(&mut self, source: UpdateSource) {
+        self.updates.has_test_source = true;
         self.updates.updater = Updater::new(&crate::UPDATE_APP, env!("CARGO_PKG_VERSION")).with_source(source);
     }
 
@@ -140,23 +176,77 @@ impl PdfCraftApp {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let Some(ctx) = self.ctx.clone() else { return };
-            // Settled on the first frame: a preference turned on later waits for the next start.
             let at_start = std::mem::take(&mut self.updates.startup_check) && self.update_check_at_start;
             let updates = &mut self.updates;
-            if std::mem::take(&mut updates.check_requested) {
-                updates.updater.check_now(&ctx);
-            } else if at_start {
-                updates.updater.check_at_start(&ctx);
+            if updates.has_test_source {
+                if std::mem::take(&mut updates.check_requested) {
+                    updates.updater.check_now(&ctx);
+                } else if at_start {
+                    updates.updater.check_at_start(&ctx);
+                }
+                updates.updater.tick(&ctx);
+                return;
             }
-            updates.updater.tick(&ctx);
+            let manual = std::mem::take(&mut updates.check_requested);
+            if manual || at_start {
+                updates.bjchi_state = BjchiUpdateState::Checking { manual };
+                let (tx, rx) = std::sync::mpsc::channel();
+                updates.bjchi_rx = Some(rx);
+                let wake = ctx.clone();
+                std::thread::spawn(move || {
+                    let res = fetch_bjchi_manifest();
+                    let _ = tx.send(res);
+                    wake.request_repaint();
+                });
+            }
+            if let Some(rx) = &updates.bjchi_rx
+                && let Ok(res) = rx.try_recv()
+            {
+                let manual_check = matches!(updates.bjchi_state, BjchiUpdateState::Checking { manual: true });
+                updates.bjchi_rx = None;
+                match res {
+                    Ok(m) if !m.version.trim().is_empty() && m.version.trim() != BJCHI_VERSION => {
+                        updates.bjchi_state = BjchiUpdateState::Available(m);
+                        updates.open = false;
+                    }
+                    Ok(_) => {
+                        updates.bjchi_state = if manual_check { BjchiUpdateState::UpToDate } else { BjchiUpdateState::Idle };
+                        updates.open = manual_check;
+                    }
+                    Err(e) => {
+                        updates.bjchi_state = if manual_check { BjchiUpdateState::Error(e) } else { BjchiUpdateState::Idle };
+                        updates.open = manual_check;
+                    }
+                }
+            }
         }
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn fetch_bjchi_manifest() -> Result<BjchiManifest, String> {
+    let mut cmd = std::process::Command::new("curl.exe");
+    cmd.args(["-fsSL", "--max-time", "5", BJCHI_MANIFEST_URL]);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let out = cmd.output().map_err(|e| format!("Update check failed: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("Server returned {}", out.status));
+    }
+    serde_json::from_slice::<BjchiManifest>(&out.stdout).map_err(|e| format!("Invalid update manifest: {e}"))
 }
 
 /// The startup prompt, and the Updates dialog that answers Help ▸ Check for updates.
 pub(crate) fn dialog(app: &mut PdfCraftApp, ctx: &egui::Context) {
     #[cfg(not(target_arch = "wasm32"))]
     {
+        if !app.updates.has_test_source {
+            show_bjchi_update_ui(app, ctx);
+            return;
+        }
         // The restart helper is scheduled before the app closes, so no update starts over unsaved work.
         let clean = app.first_dirty().is_none();
         match app.updates.show_prompt(ctx, clean) {
@@ -178,6 +268,101 @@ pub(crate) fn dialog(app: &mut PdfCraftApp, ctx: &egui::Context) {
     }
     #[cfg(target_arch = "wasm32")]
     let _ = (app, ctx);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn show_bjchi_update_ui(app: &mut PdfCraftApp, ctx: &egui::Context) {
+    let state = app.updates.bjchi_state.clone();
+    match state {
+        BjchiUpdateState::Idle => {}
+        BjchiUpdateState::Checking { manual } => {
+            if manual && app.updates.open {
+                egui::Window::new("PdfCraft (BJCHI) — Updates")
+                    .collapsible(false)
+                    .resizable(false)
+                    .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                    .show(ctx, |ui| {
+                        ui.label("Checking BJCHI server for updates...");
+                        ui.add_space(6.0);
+                        if ui.button("Close").clicked() {
+                            app.updates.open = false;
+                        }
+                    });
+            }
+        }
+        BjchiUpdateState::Available(m) => {
+            let mut dismiss = false;
+            let mut download_url = None;
+            egui::Window::new("PdfCraft (BJCHI) — Update Available")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .show(ctx, |ui| {
+                    ui.set_width(360.0);
+                    ui.label(egui::RichText::new(format!("v{BJCHI_VERSION} → v{}", m.version.trim())).strong());
+                    ui.add_space(4.0);
+                    if !m.notes.trim().is_empty() {
+                        ui.label(m.notes.trim());
+                    } else {
+                        ui.label("A new BJCHI build is ready to download.");
+                    }
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Later").clicked() {
+                            dismiss = true;
+                        }
+                        if ui.button("Download Update").clicked() {
+                            let url = if m.download_url.trim().is_empty() {
+                                BJCHI_DOWNLOAD_URL.to_owned()
+                            } else {
+                                m.download_url.trim().to_owned()
+                            };
+                            download_url = Some(url);
+                            dismiss = true;
+                        }
+                    });
+                });
+            if let Some(url) = download_url {
+                app.open_url(&url);
+            }
+            if dismiss {
+                app.updates.bjchi_state = BjchiUpdateState::Idle;
+                app.updates.open = false;
+            }
+        }
+        BjchiUpdateState::UpToDate => {
+            if app.updates.open {
+                egui::Window::new("PdfCraft (BJCHI) — Updates")
+                    .collapsible(false)
+                    .resizable(false)
+                    .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                    .show(ctx, |ui| {
+                        ui.label(format!("You are on the latest BJCHI version ({BJCHI_VERSION})."));
+                        ui.add_space(6.0);
+                        if ui.button("OK").clicked() {
+                            app.updates.bjchi_state = BjchiUpdateState::Idle;
+                            app.updates.open = false;
+                        }
+                    });
+            }
+        }
+        BjchiUpdateState::Error(e) => {
+            if app.updates.open {
+                egui::Window::new("PdfCraft (BJCHI) — Updates")
+                    .collapsible(false)
+                    .resizable(false)
+                    .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                    .show(ctx, |ui| {
+                        ui.label(format!("Could not check BJCHI updates: {e}"));
+                        ui.add_space(6.0);
+                        if ui.button("Close").clicked() {
+                            app.updates.bjchi_state = BjchiUpdateState::Idle;
+                            app.updates.open = false;
+                        }
+                    });
+            }
+        }
+    }
 }
 
 /// Carries out the answer to the Updates dialog.

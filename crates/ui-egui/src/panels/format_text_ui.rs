@@ -147,6 +147,17 @@ fn font_dropdown_items(ui: &mut egui::Ui, look: &AddedText, fonts: &Fonts<'_>, o
                 }
             }
         });
+        let extra = pdfcraft_engine::extra_families();
+        if !extra.is_empty() {
+            ui.menu_button(tl!("Server Fonts"), |ui| {
+                for family in extra {
+                    if ui.selectable_label(false, &family).clicked() {
+                        out.font = Some(FontChoice::Resource(format!("builtin:company:{family}")));
+                        ui.close();
+                    }
+                }
+            });
+        }
         let doc_fonts: Vec<_> = sources.iter().filter(|(r, _)| !r.starts_with("PCApproved")).collect();
         if !doc_fonts.is_empty() {
             ui.menu_button(tl!("Document Fonts"), |ui| {

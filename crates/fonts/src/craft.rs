@@ -200,10 +200,53 @@ pub static COMPANY_FAMILIES: &[(&str, &str)] = &[
     ("Courier New", "Courier New"),
 ];
 
+const MAX_EXTRA_FONTS: usize = 64;
+
+static EXTRA_FONTS: std::sync::OnceLock<std::sync::RwLock<Vec<&'static CraftFont>>> = std::sync::OnceLock::new();
+
+fn extra_fonts_lock() -> &'static std::sync::RwLock<Vec<&'static CraftFont>> {
+    EXTRA_FONTS.get_or_init(|| std::sync::RwLock::new(Vec::new()))
+}
+
+pub fn extra_fonts() -> Vec<&'static CraftFont> {
+    EXTRA_FONTS.get().and_then(|lock| lock.read().ok()).map(|guard| guard.clone()).unwrap_or_default()
+}
+
+pub fn extra_families() -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for f in extra_fonts() {
+        if !out.iter().any(|existing| existing == f.family) {
+            out.push(f.family.to_owned());
+        }
+    }
+    out
+}
+
+pub fn register_extra_font_raw(family: String, style: String, bytes: Vec<u8>) -> Result<&'static CraftFont, String> {
+    let mut guard = extra_fonts_lock().write().map_err(|_| "extra font registry lock poisoned".to_owned())?;
+    if let Some(existing) = guard.iter().find(|f| f.family.eq_ignore_ascii_case(&family) && f.style.eq_ignore_ascii_case(&style)) {
+        return Ok(*existing);
+    }
+    if guard.len() >= MAX_EXTRA_FONTS {
+        return Err(format!("at most {MAX_EXTRA_FONTS} extra fonts can be registered"));
+    }
+    let font = Box::leak(Box::new(CraftFont {
+        family: Box::leak(family.into_boxed_str()),
+        style: Box::leak(style.into_boxed_str()),
+        scripts: LATIN_SCRIPTS,
+        bytes: Box::leak(bytes.into_boxed_slice()),
+    }));
+    guard.push(font);
+    Ok(font)
+}
+
 pub fn company_font(family: &str, bold: bool) -> Option<&'static CraftFont> {
     let key = crate::embedding::face_key(family);
     let style = if bold { "Bold" } else { "Regular" };
-    let mut matches = COMPANY_FONTS.iter().filter(|f| f.family.eq_ignore_ascii_case(family) || crate::embedding::face_key(f.family) == key);
+    let extras = extra_fonts();
+    let mut matches = COMPANY_FONTS.iter().chain(extras.iter().copied()).filter(|f| {
+        f.family.eq_ignore_ascii_case(family) || crate::embedding::face_key(f.family) == key || crate::embedding::face_key(&f.name()) == key
+    });
     let first = matches.next()?;
     if first.style == style {
         return Some(first);

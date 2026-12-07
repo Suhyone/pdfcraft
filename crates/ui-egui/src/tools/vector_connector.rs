@@ -166,6 +166,17 @@ pub(crate) fn insert_corner(path: &mut VectorPath, seg: usize) -> Option<[f64; 2
     Some(mid)
 }
 
+/// Remove an interior polyline vertex at `seg`, keeping at least two points.
+pub(crate) fn remove_corner(path: &mut VectorPath, seg: usize) -> bool {
+    let last_pt = path.segments.iter().rposition(|s| !matches!(s, PathSeg::Close));
+    if seg == 0 || last_pt.is_none_or(|last| seg >= last) || !matches!(path.segments.get(seg), Some(PathSeg::LineTo(_))) {
+        return false;
+    }
+    path.segments.remove(seg);
+    refresh_bbox(path);
+    true
+}
+
 /// The paths of the snapshot that are no longer as it had them, as patches for one edit.
 pub(crate) fn patches(paths: &[VectorPath], snap: &Snapshot) -> Vec<VectorPatch> {
     snap.iter()
@@ -256,5 +267,16 @@ mod tests {
         assert_eq!(points(&paths[1]).len(), 3);
         assert!(paths[1].segments.iter().all(|s| !matches!(s, PathSeg::CurveTo(..))), "no curve is made");
         assert_eq!(insert_corner(&mut paths[1], 0), None, "a move has no piece before it");
+    }
+
+    #[test]
+    fn removing_an_interior_corner_keeps_endpoints_and_refuses_ends() {
+        let (mut paths, _) = callout();
+        assert!(!remove_corner(&mut paths[1], 1), "cannot remove from a 2-point line");
+        insert_corner(&mut paths[1], 1);
+        assert!(remove_corner(&mut paths[1], 1));
+        assert_eq!(points(&paths[1]), vec![[60.0, 15.0], [160.0, 15.0]]);
+        assert!(!remove_corner(&mut paths[1], 0), "cannot remove start");
+        assert!(!remove_corner(&mut paths[1], 1), "cannot remove end");
     }
 }

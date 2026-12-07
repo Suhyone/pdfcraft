@@ -532,6 +532,8 @@ pub struct PdfCraftApp {
     pub customizing_shortcuts: bool,
     /// Login-bound company signature state (managed via web host).
     pub company_sign: fill_sign::CompanySignState,
+    /// Last applied `pdfcraft_extra_fonts_token` from browser localStorage.
+    pub extra_fonts_token: String,
     pub toast: Option<(String, f64)>,
     /// The form script message the toast shows now, if it shows one: drawn with its title and
     /// icon (#4293).

@@ -357,7 +357,8 @@ fn paint_angle_badge(painter: &egui::Painter, at: Pos2, from: [f64; 2], to: [f64
     if dx.hypot(dy) <= 1e-6 {
         return;
     }
-    let deg = dy.atan2(dx).to_degrees();
+    let raw_deg = dy.atan2(dx).to_degrees();
+    let deg = if raw_deg.abs() < 0.05 { 0.0 } else { raw_deg };
     let text = format!("{deg:.1}°");
     let galley = painter.layout_no_wrap(text, crate::theme::regular(11.0), Color32::WHITE);
     let pos = at + vec2(10.0, -galley.size().y - 8.0);

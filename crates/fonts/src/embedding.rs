@@ -61,7 +61,19 @@ pub fn matching_faces(name: &str) -> Vec<&'static crate::CraftFont> {
             }
         }
     }
+    for f in crate::extra_fonts() {
+        if (face_key(f.family) == key || face_key(&f.name()) == key) && !faces.iter().any(|e| std::ptr::eq(*e, f)) {
+            faces.push(f);
+        }
+    }
     faces
+}
+
+pub fn register_extra_font(bytes: Vec<u8>) -> Result<&'static crate::CraftFont, String> {
+    validate(&bytes)?;
+    let (family, ps) = names(&bytes)?;
+    let style = if ps.to_ascii_lowercase().contains("bold") { "Bold" } else { "Regular" };
+    crate::register_extra_font_raw(family, style.to_owned(), bytes)
 }
 
 pub fn fallback_company_font(base_font: &str, bold: bool, text: &str) -> Option<&'static crate::CraftFont> {
