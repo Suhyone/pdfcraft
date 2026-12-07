@@ -3538,3 +3538,14 @@ fn waiting_marks_are_dropped_when_their_pages_change() {
     assert_eq!(v.tool_marks(QuickTool::Redact, false, Some(0), true, &now), ToolMarks::None, "nothing marked");
     assert_eq!(app.session.get(id).unwrap().redaction_marks(), 0);
 }
+
+/// The Pages panel's row length stays within 1..=5 whatever is asked.
+#[test]
+fn pages_per_row_is_clamped() {
+    let info = thumbnail_info(3);
+    let mut v = DocView::new(DocId(1), &info, ViewDefaults::default());
+    v.set_thumbnail_cols(99);
+    assert_eq!(v.thumbnail_cols(), 5);
+    v.set_thumbnail_cols(0);
+    assert_eq!(v.thumbnail_cols(), 1);
+}

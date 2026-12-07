@@ -1,0 +1,13 @@
+[package]
+name = "pdfcraft-dragout"
+description = "Drag a file out of the window into Explorer (Windows OLE drag source)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# No `[lints] workspace = true`: the workspace forbids `unsafe`, and this one small crate is the
+# single owner-approved exception (AGENTS.md section 4). It holds nothing but the OLE calls.
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", default-features = false, features = ["std", "Win32_Foundation", "Win32_System_Com", "Win32_System_Ole", "Win32_System_SystemServices", "Win32_UI_Shell", "Win32_UI_Shell_Common"] }
+windows-core = "0.62"

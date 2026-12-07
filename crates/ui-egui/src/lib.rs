@@ -37,6 +37,7 @@ macro_rules! tl_ctx {
 pub mod canvas;
 mod chrome;
 mod image_engine;
+mod ribbon;
 pub use combine_grid::ThumbState as CombineThumb;
 pub use combine_ui::{Columns as CombineColumns, CombineView, Lock as CombineLock, SortKey};
 mod commands;
@@ -370,6 +371,8 @@ pub struct PdfCraftApp {
     /// Comment author, per-tool colours and widths, pin.
     pub comment_prefs: comments::CommentPrefs,
     pub(crate) hotbar: hotbar::Hotbar,
+    /// Draw the Word-style ribbon. Off in `new()`; the desktop and web apps switch it on.
+    pub show_ribbon: bool,
     /// Resolved colours, including the current OS theme when following the system.
     pub theme: ThemeKind,
     pub theme_preference: ThemePreference,

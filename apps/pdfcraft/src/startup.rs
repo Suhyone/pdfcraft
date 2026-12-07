@@ -153,6 +153,7 @@ mod tests {
         let second = second_path.to_str().unwrap();
         for enabled in [false, true] {
             let mut app = PdfCraftApp::new();
+            app.show_ribbon = true;
             app.set_option("default-layout", "single").unwrap();
             app.open_bytes("restored.pdf", None, include_bytes!("../../../crates/ui-egui/tests/data/form.pdf").to_vec()).unwrap();
             let restored = app.views[0].id;
@@ -200,6 +201,7 @@ mod tests {
             for count in [1, 2] {
                 let args = Arguments::parse(prefix.into_iter().chain(names.iter().take(count).copied()).map(str::to_owned));
                 let mut app = PdfCraftApp::new();
+                app.show_ribbon = true;
                 app.set_option("default-layout", "continuous").unwrap();
                 app.open_bytes("restored.pdf", None, include_bytes!("../../../crates/ui-egui/tests/data/form.pdf").to_vec()).unwrap();
                 open_files(&mut app, &args.files, args.two_paged);
@@ -233,6 +235,7 @@ mod repeated_file_tests {
         std::fs::write(&path, include_bytes!("../../../crates/ui-egui/tests/data/form.pdf")).unwrap();
         let name = path.to_str().unwrap().to_string();
         let mut app = PdfCraftApp::new();
+        app.show_ribbon = true;
         app.set_option("default-layout", "continuous").unwrap();
         app.open_path(&name);
         let original = app.views[0].id;

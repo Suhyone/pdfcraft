@@ -124,20 +124,14 @@ fn thumbnail_size_is_settable_and_inspectable_through_the_control_channel() {
     assert_eq!(state["active"]["thumbnail_zoom"], 0.5);
     assert_eq!(state["active"]["grid_zoom"], 1.0);
     assert_eq!(state["documents"][0]["dirty"], false);
-    let controls = ok(&mut h, &c, "ui.inspect", json!({"query": "thumbnails"}));
-    let widgets = controls["widgets"].as_array().unwrap();
-    assert!(widgets.iter().any(|w| w["label"] == "Larger thumbnails"));
-    assert!(widgets.iter().any(|w| w["label"] == "Smaller thumbnails" && w["enabled"] == false));
     assert!(call(&mut h, &c, "ui.set", json!({"key": "thumbnail-zoom", "value": "NaN"})).is_err());
-    ok(&mut h, &c, "ui.click", json!({"label": "Larger thumbnails"}));
-    h.run_steps(3);
-    assert_eq!(ok(&mut h, &c, "ui.state", json!({}))["active"]["thumbnail_zoom"], 0.75);
+    assert_eq!(ok(&mut h, &c, "ui.state", json!({}))["active"]["thumbnail_cols"], 1);
     let sliders = ok(&mut h, &c, "ui.inspect", json!({"query": "Thumbnail size", "role": "Slider"}));
     let slider = sliders["widgets"].as_array().unwrap().first().expect("the thumbnail size slider is labelled");
     ok(&mut h, &c, "ui.focus", json!({"id": slider["id"]}));
     ok(&mut h, &c, "ui.key", json!({"key": "ArrowRight"}));
     h.run_steps(3);
-    assert!(ok(&mut h, &c, "ui.state", json!({}))["active"]["thumbnail_zoom"].as_f64().unwrap() > 0.75);
+    assert_eq!(ok(&mut h, &c, "ui.state", json!({}))["active"]["thumbnail_cols"], 2, "sliding right adds a page to the row");
 }
 
 #[test]

@@ -574,6 +574,7 @@ impl PdfCraftApp {
                 self.save_active(SaveTarget::InPlace);
             }
             Some(crate::canvas::ViewAction::Extract) => self.open_extract_dialog(),
+            Some(crate::canvas::ViewAction::DragOut) => self.drag_out_pages(i),
             Some(crate::canvas::ViewAction::Split) => self.dialog = Some(crate::Dialog::Split),
             Some(crate::canvas::ViewAction::SplitBeforeSelected) => {
                 self.split_draft.mode = crate::SplitMode::Selection;

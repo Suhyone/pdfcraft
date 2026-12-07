@@ -4,6 +4,8 @@ use super::{DocInfo, DocView, Fit, GAP, MARGIN, PT, PageLayout, Pos2, Rect, SIDE
 pub const GRID_ZOOM_RANGE: std::ops::RangeInclusive<f32> = 0.5..=3.0;
 
 /// Thumbnail size in the Pages inspector, relative to its usual size.
+/// Most thumbnails the Pages inspector puts in one row.
+pub const THUMBNAIL_MAX_COLUMNS: usize = 5;
 pub const THUMBNAIL_ZOOM_RANGE: std::ops::RangeInclusive<f32> = 0.5..=1.5;
 
 pub(super) const GRID_ZOOM_STEP: f32 = 1.25;
@@ -215,6 +217,20 @@ impl DocView {
     /// Scale of the thumbnails in the Pages inspector (1.0 is the usual size).
     pub fn thumbnail_zoom(&self) -> f32 {
         self.thumbnail_zoom
+    }
+
+    /// Thumbnails per row in the Pages inspector (1..=5).
+    pub fn thumbnail_cols(&self) -> usize {
+        self.thumbnail_cols.clamp(1, THUMBNAIL_MAX_COLUMNS)
+    }
+
+    /// Set thumbnails per row, clamped to 1..=5, keeping the current page in view.
+    pub fn set_thumbnail_cols(&mut self, cols: usize) {
+        let cols = cols.clamp(1, THUMBNAIL_MAX_COLUMNS);
+        if cols != self.thumbnail_cols {
+            self.thumbnail_cols = cols;
+            self.panel_followed = None;
+        }
     }
 
     /// Resize the inspector thumbnails, keeping the current page in view after layout.

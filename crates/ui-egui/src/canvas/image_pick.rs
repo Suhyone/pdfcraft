@@ -231,7 +231,7 @@ mod picture_tests {
 
     /// The page open with the Select tool, once it is on screen, and where a point on it is.
     fn open_page() -> (egui_kittest::Harness<'static, PdfCraftApp>, impl Fn(f32, f32) -> egui::Pos2) {
-        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|_cc| {
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1400.0, 1100.0)).build_eframe(|_cc| {
             let mut app = PdfCraftApp::new();
             app.open_bytes("marks.pdf", None, page_with_a_comment_and_a_link()).unwrap();
             app
@@ -245,7 +245,10 @@ mod picture_tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        let r = on_screen.expect("the page is on screen");
+        on_screen.expect("the page is on screen");
+        // Let the chrome (ribbon, panels) settle before reading where the page is.
+        h.run_steps(6);
+        let r = h.state().views[0].page_screen_rect(0).expect("the page is on screen");
         let k = r.width() / 200.0;
         (h, move |x, y| r.min + egui::vec2(x * k, (300.0 - y) * k))
     }

@@ -4683,6 +4683,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "pdfcraft-dragout"
+version = "0.21.1"
+dependencies = [
+ "windows",
+ "windows-core",
+]
+
+[[package]]
 name = "pdfcraft-edit"
 version = "0.21.1"
 dependencies = [
@@ -5053,6 +5061,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "pdfcraft-content",
  "pdfcraft-cos",
+ "pdfcraft-dragout",
  "pdfcraft-engine",
  "pdfcraft-fonts",
  "pdfcraft-model",

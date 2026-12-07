@@ -697,6 +697,38 @@ impl PdfCraftApp {
         self.dialog = Some(crate::Dialog::Extract);
     }
 
+    /// The pages being dragged out of the Pages panel (the selection, or the page grabbed) as one
+    /// PDF in a temporary folder, handed to the system's drag and drop until the button is let go.
+    pub fn drag_out_pages(&mut self, i: usize) {
+        let Some(id) = self.views.get(i).map(|v| v.id) else { return };
+        let mut pages = self.views[i].target_pages();
+        pages.sort_unstable();
+        pages.dedup();
+        let (Some(&first), Some(&last)) = (pages.first(), pages.last()) else { return };
+        let stem = self.session.get(id).map(|d| strip_pdf(&d.name).to_string()).unwrap_or_default();
+        let bytes = match self.session.extract(id, &pages) {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                let e = e.to_string();
+                self.notify_fmt("Couldn't extract pages: {e}", &[("e", &e)]);
+                return;
+            }
+        };
+        let stem = if stem.is_empty() { "pages".to_string() } else { stem };
+        let name = if first == last { format!("{stem} (page {}).pdf", first + 1) } else { format!("{stem} (pages {}-{}).pdf", first + 1, last + 1) };
+        let dir = std::env::temp_dir().join("pdfcraft-drag");
+        let path = dir.join(name);
+        let written = std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&path, bytes.as_slice()));
+        if let Err(e) = written {
+            let e = e.to_string();
+            self.notify_fmt("Couldn't extract pages: {e}", &[("e", &e)]);
+            return;
+        }
+        if let Err(e) = pdfcraft_dragout::drag_file(&path) {
+            self.notify_fmt("Couldn't extract pages: {e}", &[("e", &e)]);
+        }
+    }
+
     /// Copy the pages typed in Extract pages, else the selected pages (or the current page), into
     /// a new unsaved document tab.
     pub fn extract_selection(&mut self) {

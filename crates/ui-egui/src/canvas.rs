@@ -74,7 +74,7 @@ pub(crate) use selection::{TextSpan, ToolMarks};
 pub use xform::PageXform;
 use xform::snap_to_pixels;
 use zoom::anchored_scroll;
-pub use zoom::{GRID_ZOOM_RANGE, THUMBNAIL_ZOOM_RANGE};
+pub use zoom::{GRID_ZOOM_RANGE, THUMBNAIL_MAX_COLUMNS, THUMBNAIL_ZOOM_RANGE};
 
 /// Logical pixels per PDF point at 100% (96 dpi, like browsers).
 pub const PT: f32 = 96.0 / 72.0;
@@ -808,6 +808,8 @@ pub struct DocView {
     pub(crate) panel_followed: Option<usize>,
     /// Scale of the thumbnails in the Pages inspector, independent of document and grid zoom.
     thumbnail_zoom: f32,
+    /// Thumbnails per row in the Pages inspector (1..=THUMBNAIL_MAX_COLUMNS).
+    thumbnail_cols: usize,
     /// How large the page grid draws its pages (1.0 = the usual thumbnails).
     grid_zoom: f32,
     /// A zoom asked for this frame (toolbar, pinch, keys); the grid applies it once it has laid
@@ -857,6 +859,8 @@ pub struct DocView {
 /// Organize-toolbar actions that need the app (file pickers, new tabs, dialogs).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ViewAction {
+    /// The selected pages are dragged out of the window: make them a PDF and hand it to Explorer.
+    DragOut,
     InsertFromFile,
     /// Insert files at a gap of the page grid (0 = before the first page).
     InsertFromFileAt(usize),
@@ -1165,6 +1169,7 @@ impl DocView {
             panel_gap: None,
             panel_followed: None,
             thumbnail_zoom: 1.0,
+            thumbnail_cols: 1,
             grid_zoom: 1.0,
             grid_zoom_request: None,
             grid_anchor: None,
@@ -1270,6 +1275,7 @@ impl DocView {
         fresh.organize = self.organize;
         fresh.grid_zoom = self.grid_zoom;
         fresh.thumbnail_zoom = self.thumbnail_zoom;
+        fresh.thumbnail_cols = self.thumbnail_cols;
         // Same view key (`pane`), so the scroll offset egui keeps for it is still this view's.
         fresh.shown = self.shown;
         fresh.highlight_fields = self.highlight_fields;

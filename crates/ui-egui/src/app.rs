@@ -98,6 +98,7 @@ impl PdfCraftApp {
             full_screen_tool: None,
             comment_prefs: Default::default(),
             hotbar: Default::default(),
+            show_ribbon: false,
             theme: ThemeKind::Light,
             // A fresh install follows the desktop's appearance (#1248); saved settings override.
             theme_preference: ThemePreference::System,
@@ -881,6 +882,9 @@ impl PdfCraftApp {
         let hidden = self.hidden_interface();
         if !hidden.mode_bar(self.native_menu.is_some()) {
             chrome::mode_bar(self, ui);
+        }
+        if self.show_ribbon && !hidden.toolbar && self.active.is_some() && !self.hotbar_hidden() {
+            crate::ribbon::ribbon(self, ui);
         }
         let show_ribbon = !hidden.toolbar
             && self.active.is_some()
