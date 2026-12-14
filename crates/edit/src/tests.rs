@@ -15647,14 +15647,7 @@ fn unknown_narrow_subset_auto_calibrates_horizontal_scale() {
     enc.set(b"Type".to_vec(), Object::name("Encoding"));
     enc.set(
         b"Differences".to_vec(),
-        Object::Array(vec![
-            Object::Int(65),
-            Object::name("A"),
-            Object::name("B"),
-            Object::name("C"),
-            Object::name("D"),
-            Object::name("E"),
-        ]),
+        Object::Array(vec![Object::Int(65), Object::name("A"), Object::name("B"), Object::name("C"), Object::name("D"), Object::name("E")]),
     );
     let mut font = Dict::new();
     font.set(b"Type".to_vec(), Object::name("Font"));

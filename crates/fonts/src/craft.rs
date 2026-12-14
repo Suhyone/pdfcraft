@@ -173,22 +173,82 @@ pub fn document_latin_fonts(bold: bool) -> Vec<&'static CraftFont> {
 }
 
 pub static COMPANY_FONTS: &[CraftFont] = &[
-    CraftFont { family: "Tahoma", style: "Regular", scripts: LATIN_THAI_SCRIPTS, bytes: include_bytes!("../../../assets/fonts/company/Tahoma-Regular.ttf") },
-    CraftFont { family: "Tahoma", style: "Bold", scripts: LATIN_THAI_SCRIPTS, bytes: include_bytes!("../../../assets/fonts/company/Tahoma-Bold.ttf") },
-    CraftFont { family: "THSarabunPSK", style: "Regular", scripts: &["Thai"], bytes: include_bytes!("../../../assets/fonts/company/THSarabunPSK-Regular.ttf") },
-    CraftFont { family: "THSarabunPSK", style: "Bold", scripts: &["Thai"], bytes: include_bytes!("../../../assets/fonts/company/THSarabunPSK-Bold.ttf") },
+    CraftFont {
+        family: "Tahoma",
+        style: "Regular",
+        scripts: LATIN_THAI_SCRIPTS,
+        bytes: include_bytes!("../../../assets/fonts/company/Tahoma-Regular.ttf"),
+    },
+    CraftFont {
+        family: "Tahoma",
+        style: "Bold",
+        scripts: LATIN_THAI_SCRIPTS,
+        bytes: include_bytes!("../../../assets/fonts/company/Tahoma-Bold.ttf"),
+    },
+    CraftFont {
+        family: "THSarabunPSK",
+        style: "Regular",
+        scripts: &["Thai"],
+        bytes: include_bytes!("../../../assets/fonts/company/THSarabunPSK-Regular.ttf"),
+    },
+    CraftFont {
+        family: "THSarabunPSK",
+        style: "Bold",
+        scripts: &["Thai"],
+        bytes: include_bytes!("../../../assets/fonts/company/THSarabunPSK-Bold.ttf"),
+    },
     CraftFont { family: "Arial", style: "Regular", scripts: LATIN_SCRIPTS, bytes: include_bytes!("../../../assets/fonts/company/Arial-Regular.ttf") },
     CraftFont { family: "Arial", style: "Bold", scripts: LATIN_SCRIPTS, bytes: include_bytes!("../../../assets/fonts/company/Arial-Bold.ttf") },
-    CraftFont { family: "ArialNarrow", style: "Regular", scripts: LATIN_SCRIPTS, bytes: include_bytes!("../../../assets/fonts/company/ArialNarrow-Regular.ttf") },
-    CraftFont { family: "ArialNarrow", style: "Bold", scripts: LATIN_SCRIPTS, bytes: include_bytes!("../../../assets/fonts/company/ArialNarrow-Bold.ttf") },
-    CraftFont { family: "Calibri", style: "Regular", scripts: LATIN_SCRIPTS, bytes: include_bytes!("../../../assets/fonts/company/Calibri-Regular.ttf") },
+    CraftFont {
+        family: "ArialNarrow",
+        style: "Regular",
+        scripts: LATIN_SCRIPTS,
+        bytes: include_bytes!("../../../assets/fonts/company/ArialNarrow-Regular.ttf"),
+    },
+    CraftFont {
+        family: "ArialNarrow",
+        style: "Bold",
+        scripts: LATIN_SCRIPTS,
+        bytes: include_bytes!("../../../assets/fonts/company/ArialNarrow-Bold.ttf"),
+    },
+    CraftFont {
+        family: "Calibri",
+        style: "Regular",
+        scripts: LATIN_SCRIPTS,
+        bytes: include_bytes!("../../../assets/fonts/company/Calibri-Regular.ttf"),
+    },
     CraftFont { family: "Calibri", style: "Bold", scripts: LATIN_SCRIPTS, bytes: include_bytes!("../../../assets/fonts/company/Calibri-Bold.ttf") },
-    CraftFont { family: "Leelawadee", style: "Regular", scripts: &["Thai"], bytes: include_bytes!("../../../assets/fonts/company/Leelawadee-Regular.ttf") },
+    CraftFont {
+        family: "Leelawadee",
+        style: "Regular",
+        scripts: &["Thai"],
+        bytes: include_bytes!("../../../assets/fonts/company/Leelawadee-Regular.ttf"),
+    },
     CraftFont { family: "Leelawadee", style: "Bold", scripts: &["Thai"], bytes: include_bytes!("../../../assets/fonts/company/Leelawadee-Bold.ttf") },
-    CraftFont { family: "Times New Roman", style: "Regular", scripts: LATIN_SCRIPTS, bytes: include_bytes!("../../../assets/fonts/company/TimesNewRoman-Regular.ttf") },
-    CraftFont { family: "Times New Roman", style: "Bold", scripts: LATIN_SCRIPTS, bytes: include_bytes!("../../../assets/fonts/company/TimesNewRoman-Bold.ttf") },
-    CraftFont { family: "Courier New", style: "Regular", scripts: LATIN_SCRIPTS, bytes: include_bytes!("../../../assets/fonts/company/CourierNew-Regular.ttf") },
-    CraftFont { family: "Courier New", style: "Bold", scripts: LATIN_SCRIPTS, bytes: include_bytes!("../../../assets/fonts/company/CourierNew-Bold.ttf") },
+    CraftFont {
+        family: "Times New Roman",
+        style: "Regular",
+        scripts: LATIN_SCRIPTS,
+        bytes: include_bytes!("../../../assets/fonts/company/TimesNewRoman-Regular.ttf"),
+    },
+    CraftFont {
+        family: "Times New Roman",
+        style: "Bold",
+        scripts: LATIN_SCRIPTS,
+        bytes: include_bytes!("../../../assets/fonts/company/TimesNewRoman-Bold.ttf"),
+    },
+    CraftFont {
+        family: "Courier New",
+        style: "Regular",
+        scripts: LATIN_SCRIPTS,
+        bytes: include_bytes!("../../../assets/fonts/company/CourierNew-Regular.ttf"),
+    },
+    CraftFont {
+        family: "Courier New",
+        style: "Bold",
+        scripts: LATIN_SCRIPTS,
+        bytes: include_bytes!("../../../assets/fonts/company/CourierNew-Bold.ttf"),
+    },
 ];
 
 pub static COMPANY_FAMILIES: &[(&str, &str)] = &[

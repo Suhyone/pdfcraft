@@ -45,11 +45,7 @@ impl FontResolver<'_> {
                 let face = pdfcraft_fonts::company_font(family, source.bold)
                     .ok_or_else(|| EditError::Invalid(format!("the company font {family} is not available")))?;
                 if !pdfcraft_fonts::embedding::covers_with_outlines(face.bytes, text) {
-                    return Err(EditError::Invalid(format!(
-                        "{} cannot show U+{:04X}",
-                        face.family,
-                        text.chars().next().map_or(0, u32::from)
-                    )));
+                    return Err(EditError::Invalid(format!("{} cannot show U+{:04X}", face.family, text.chars().next().map_or(0, u32::from))));
                 }
                 return self
                     .embed_face(format!("company:{}:{}", face.family, face.style), face.bytes, face.family, "the company font could not be loaded")
