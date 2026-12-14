@@ -2,6 +2,7 @@
 //! their operators out (nothing is drawn over them), reshaped in place, and added at the end.
 
 use pdfcraft_cos::{Document, Object};
+use pdfcraft_edit::vectors::MAX_PATHS;
 use pdfcraft_edit::{NewVectorPath, PathSeg, VectorEdits, VectorPatch, update_vector_paths, vector_paths_in_region};
 use std::sync::Arc;
 
@@ -94,15 +95,17 @@ fn vector_clipping_and_matrix_changes_inside_a_path_are_not_offered() {
 }
 
 #[test]
-fn vector_more_than_100_paths_in_a_region_is_refused_with_a_count() {
+fn vector_more_than_max_paths_in_a_region_is_refused_with_a_count() {
     let lines = |n: usize| (0..n).map(|i| format!("{i} 0 m {i} 5 l S ")).collect::<String>();
-    let doc = one_page(lines(101).as_bytes());
+    // The cap is `MAX_PATHS` (raised from 100 to 2000 in 9f574fea0, with the UI's own limit).
+    let max = MAX_PATHS;
+    let doc = one_page(lines(max + 1).as_bytes());
     let err = vector_paths_in_region(&doc, 0, ALL).unwrap_err();
-    assert!(matches!(err, pdfcraft_edit::EditError::TooManyObjects(101)), "{err:?}");
-    assert_eq!(err.to_string(), "TOO_MANY_OBJECTS:101");
-    // A smaller region of the same page is fine, and exactly 100 are allowed.
+    assert!(matches!(err, pdfcraft_edit::EditError::TooManyObjects(n) if n == max + 1), "{err:?}");
+    assert_eq!(err.to_string(), format!("TOO_MANY_OBJECTS:{}", max + 1));
+    // A smaller region of the same page is fine, and exactly `MAX_PATHS` are allowed.
     assert_eq!(vector_paths_in_region(&doc, 0, [0.0, 0.0, 10.2, 10.0]).unwrap().len(), 11);
-    assert_eq!(vector_paths_in_region(&one_page(lines(100).as_bytes()), 0, ALL).unwrap().len(), 100);
+    assert_eq!(vector_paths_in_region(&one_page(lines(max).as_bytes()), 0, ALL).unwrap().len(), max);
 }
 
 #[test]
