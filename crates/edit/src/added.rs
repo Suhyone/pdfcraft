@@ -15,6 +15,7 @@ use unicode_bidi::{Level, ParagraphBidiInfo};
 use crate::{EditError, MarkKind, check, contents, matrix_number, n, page_list, place_tagged};
 
 mod draw;
+mod embedded;
 mod layout;
 mod store;
 mod types;
@@ -22,6 +23,8 @@ mod types;
 pub(crate) use draw::thai_glyph_resources;
 #[cfg(test)]
 use draw::{GLYPHS_PER_FONT, LaidLine, draw_laid_shaped};
+#[cfg(test)]
+pub(crate) use embedded::legacy_text;
 #[cfg(test)]
 use layout::Piece;
 #[cfg(test)]

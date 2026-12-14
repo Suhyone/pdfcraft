@@ -1277,6 +1277,8 @@ fn combined_marker_scan_matches_the_independent_scans() {
 
 #[test]
 fn added_text_and_images_are_page_content_that_stays_editable() {
+    // The fallback drawing (standard font, Type 3 Thai), as in a build without company faces.
+    let _legacy = crate::added::legacy_text();
     let mut doc = fixture();
     let text = AddedText { rect: [72.0, 600.0, 300.0, 700.0], text: "Approved by Ada\nSecond line".into(), size: 14.0, ..AddedText::default() };
     assert_eq!(add_content(&mut doc, 0, &Content::Text(text.clone())).unwrap(), 0);
@@ -1331,6 +1333,8 @@ fn added_text_and_images_are_page_content_that_stays_editable() {
 /// stays 100 K. The ink survives save and reopen; another colour drops it for good.
 #[test]
 fn gray_and_cmyk_added_text_writes_g_and_k_until_it_is_recoloured() {
+    // The fallback drawing (standard font, Type 3 Thai), as in a build without company faces.
+    let _legacy = crate::added::legacy_text();
     use crate::added::Ink;
     let item_stream = |doc: &Document, i: usize| {
         let obj = list_added(doc)[i].obj;
@@ -1455,6 +1459,8 @@ fn a_hand_edited_ink_reads_back_only_when_it_is_the_stored_colours_look() {
 /// item, its stored `/CMYK` and what it reads back as are what the page shows.
 #[test]
 fn an_ink_is_kept_as_it_is_painted() {
+    // The fallback drawing (standard font, Type 3 Thai), as in a build without company faces.
+    let _legacy = crate::added::legacy_text();
     use crate::added::Ink;
     let mut doc = fixture();
     let mut t = AddedText { rect: [72.0, 600.0, 300.0, 700.0], text: "Proof".into(), size: 14.0, ..AddedText::default() };
@@ -1488,6 +1494,8 @@ fn an_ink_is_kept_as_it_is_painted() {
 /// #4464: a page left with one added item draws that item and nothing else.
 #[test]
 fn an_isolated_item_is_all_that_is_left_on_its_page() {
+    // The fallback drawing (standard font, Type 3 Thai), as in a build without company faces.
+    let _legacy = crate::added::legacy_text();
     let mut doc = fixture();
     let first = AddedText { rect: [72.0, 600.0, 300.0, 700.0], text: "First".into(), size: 14.0, ..AddedText::default() };
     let second = AddedText { rect: [72.0, 400.0, 300.0, 500.0], text: "Second".into(), ..first.clone() };
@@ -7069,6 +7077,8 @@ fn thai_headers_footers_and_watermarks_are_drawn_from_the_thai_face() {
 /// and leave the document untouched.
 #[test]
 fn page_text_the_standard_fonts_cant_draw_is_refused() {
+    // The fallback drawing (standard font, Type 3 Thai), as in a build without company faces.
+    let _legacy = crate::added::legacy_text();
     let mut doc = fixture();
     let before: Vec<Vec<String>> = (0..3).map(|p| streams(&reopen(&doc), p)).collect();
     let text = AddedText { rect: [72.0, 600.0, 300.0, 700.0], text: "日本語のテキスト".into(), ..AddedText::default() };
@@ -7596,6 +7606,8 @@ fn hostile_form_xobjects_are_read_once() {
 
 #[test]
 fn added_thai_text_wraps_clusters_and_survives_reopen() {
+    // The fallback drawing (standard font, Type 3 Thai), as in a build without company faces.
+    let _legacy = crate::added::legacy_text();
     let mut doc = fixture();
     let t = AddedText {
         rect: [20.0, 100.0, 250.0, 300.0], text: "สวัสดี น้ำ ผู้ใช้ ปู่ ๑๒๓ Hello 123".into(), size: 16.0, ..AddedText::default()
@@ -9281,6 +9293,8 @@ fn an_items_measured_face_is_the_face_it_is_written_as() {
 
 #[test]
 fn page_marks_and_added_content_preserve_fractional_user_unit_matrices() {
+    // The fallback drawing (standard font, Type 3 Thai), as in a build without company faces.
+    let _legacy = crate::added::legacy_text();
     for rotation in [0, 90] {
         let mut doc = fixture();
         let page = pdfcraft_model::pages(&doc)[2].obj;
@@ -11043,6 +11057,8 @@ fn added_text_that_never_fills_its_line_wraps_in_linear_time() {
 /// reopens with it; an item written without it reads 0.
 #[test]
 fn added_text_character_spacing_is_drawn_and_reopens() {
+    // The fallback drawing (standard font, Type 3 Thai), as in a build without company faces.
+    let _legacy = crate::added::legacy_text();
     let mut doc = fixture();
     let plain = AddedText { rect: [72.0, 600.0, 400.0, 700.0], text: "Approved".into(), size: 10.0, ..AddedText::default() };
     add_content(&mut doc, 0, &Content::Text(plain.clone())).unwrap();
@@ -11452,6 +11468,8 @@ fn one_row_of_a_styled_region_takes_its_own_alignment_is_refused_without_changin
 /// line isn't stretched, and the alignments survive saving and reopening.
 #[test]
 fn added_text_paragraphs_keep_their_own_alignments() {
+    // The fallback drawing (standard font, Type 3 Thai), as in a build without company faces.
+    let _legacy = crate::added::legacy_text();
     let mut doc = fixture();
     let text = AddedText {
         rect: [72.0, 600.0, 372.0, 700.0],
@@ -11485,6 +11503,8 @@ fn added_text_paragraphs_keep_their_own_alignments() {
 /// right-aligned line still ends at the box's right edge, and a centred one sits in the middle.
 #[test]
 fn added_text_paragraphs_align_by_their_spaced_width() {
+    // The fallback drawing (standard font, Type 3 Thai), as in a build without company faces.
+    let _legacy = crate::added::legacy_text();
     let mut doc = fixture();
     let text = AddedText {
         rect: [72.0, 600.0, 372.0, 700.0],
@@ -15799,4 +15819,47 @@ fn showing_fonts(ops: &[pdfcraft_content::Op]) -> Vec<String> {
         }
     }
     out
+}
+
+/// The `/Subtype`, `/BaseFont` and (for a Type 0 font) the descendant's `/Subtype` of every font
+/// in page `page`'s resources.
+fn page_font_kinds(doc: &Document, page: usize) -> Vec<(String, String, Option<String>)> {
+    let p = &pdfcraft_model::pages(doc)[page];
+    let fonts = pdfcraft_edit_page_fonts(doc, p);
+    let name = |d: &Dict, k: &[u8]| String::from_utf8_lossy(d.name(k).unwrap_or_default()).into_owned();
+    fonts
+        .iter()
+        .filter_map(|(_, f)| doc.resolve(f).as_dict().cloned())
+        .map(|f| {
+            let descendant = f
+                .get(b"DescendantFonts")
+                .and_then(|a| doc.resolve(a).as_array().and_then(|a| a.first().cloned()))
+                .and_then(|d| doc.resolve(&d).as_dict().map(|d| name(d, b"Subtype")));
+            (name(&f, b"Subtype"), name(&f, b"BaseFont"), descendant)
+        })
+        .collect()
+}
+
+fn pdfcraft_edit_page_fonts(doc: &Document, p: &pdfcraft_model::Page) -> Dict {
+    crate::place::page_fonts(doc, p)
+}
+
+/// Add Text over fonts that can be embedded draws with an embedded TrueType program (Type 0 /
+/// CIDFontType2), not the unembedded standard Helvetica or a Type 3 font of outlines, which have
+/// no hinting and look different from the document's own text at 7-12 pt.
+#[test]
+fn add_text_embeds_a_truetype_font_instead_of_type1_or_type3() {
+    if pdfcraft_fonts::company_font("Arial", false).is_none() {
+        eprintln!("skipping: built without company fonts");
+        return;
+    }
+    for text in ["Total 1,234.50", "สวัสดี 123", "Total ยอดรวม 1,234"] {
+        let mut doc = fixture();
+        let t = AddedText { rect: [72.0, 600.0, 300.0, 700.0], text: text.into(), size: 10.0, ..AddedText::default() };
+        add_content(&mut doc, 0, &Content::Text(t)).unwrap();
+        let doc = reopen(&doc);
+        let kinds = page_font_kinds(&doc, 0);
+        assert!(kinds.iter().any(|(s, _, d)| s == "Type0" && d.as_deref() == Some("CIDFontType2")), "{text}: no TrueType font in {kinds:?}");
+        assert!(kinds.iter().all(|(s, b, _)| s != "Type3" && b != "Helvetica"), "{text}: Type 3 or Helvetica left in {kinds:?}");
+    }
 }

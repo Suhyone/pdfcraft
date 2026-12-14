@@ -479,6 +479,8 @@ fn restyle_and_resize_redraw_the_appearance() {
 /// along, a thicker border leaves it where it is.
 #[test]
 fn text_boxes_take_an_oval_or_a_circle_around_their_text() {
+    // The fallback drawing (standard font), as in a build without company faces.
+    let _legacy = crate::appearance::legacy_text();
     let close = |a: &[f64], b: &[f64]| a.len() == b.len() && a.iter().zip(b).all(|(x, y)| (x - y).abs() < 0.01);
     let nums = |d: &Dict, k: &[u8]| -> Vec<f64> {
         d.get(k).and_then(|o| o.as_array()).map(|a| a.iter().filter_map(|x| x.as_f64()).collect()).unwrap_or_default()
@@ -969,6 +971,8 @@ fn wrapping_and_widths() {
 
 #[test]
 fn fill_and_sign_items_are_drawn() {
+    // The fallback drawing (standard font), as in a build without company faces.
+    let _legacy = crate::appearance::legacy_text();
     let mut doc = fixture();
     let add = |doc: &mut Document, shape: Shape, contents: &str| {
         let style = Style::default_for(&shape);
@@ -3774,6 +3778,8 @@ fn a_cloud_around_a_rotated_rectangle_bulges_outwards_either_way_round() {
 /// the default border, `/DA` fonts, `/DS` and the `/Rect` outline leave them exactly as they were.
 #[test]
 fn pdfcraft_text_boxes_and_redaction_marks_look_as_before() {
+    // The fallback drawing (standard font), as in a build without company faces.
+    let _legacy = crate::appearance::legacy_text();
     let mut doc = fixture();
     let mut tb = new(0, Shape::TextBox { rect: [100.0, 100.0, 220.0, 160.0], font_size: 12.5 });
     tb.style = Style { color: [0.1, 0.2, 0.3], fill: Some([1.0, 1.0, 0.8]), ..Style::default_for(&tb.shape) };
@@ -5465,6 +5471,8 @@ fn baselines(content: &str) -> Vec<f64> {
 /// 1.2 em lines boxes are sized by. A build without a Thai face refuses the text, saying why.
 #[test]
 fn thai_in_fill_sign_text_and_text_boxes_is_drawn_from_the_thai_face() {
+    // The fallback drawing (Thai from the craft-fonts face), as in a build without company faces.
+    let _legacy = crate::appearance::legacy_text();
     let mut doc = fixture();
     // Each line has the face's highest stack (น้ำ) and deepest descender (ฎู).
     let thai = "น้ำฎู บุญ\nปั้นน้ำฎู";
@@ -5685,4 +5693,49 @@ endstream",
     assert!(page.contains(b"AAPL:PPK") && page.contains(b"AAPL:PPKHash"));
     assert!(list(&doc, 0)[0].contains(b"AAPL:AKExtras"));
     assert!(doc.repair_log().is_empty(), "{:?}", doc.repair_log());
+}
+
+/// The `/Subtype` and `/BaseFont` of each font in an annotation's normal appearance, with the
+/// descendant's `/Subtype` for a Type 0 font.
+fn ap_fonts(doc: &Document, d: &Dict) -> Vec<(String, String, Option<String>)> {
+    let n = d.get(b"AP").map(|a| doc.resolve(a)).and_then(|a| a.as_dict().and_then(|a| a.reference(b"N"))).expect("has /AP /N");
+    let obj = doc.get(n);
+    let Object::Stream(s) = &*obj else { panic!("AP is not a stream") };
+    let res = s.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
+    let fonts = res.get(b"Font").map(|f| doc.resolve(f)).and_then(|f| f.as_dict().cloned()).unwrap_or_default();
+    let name = |d: &Dict, k: &[u8]| String::from_utf8_lossy(d.name(k).unwrap_or_default()).into_owned();
+    fonts
+        .iter()
+        .filter_map(|(_, f)| doc.resolve(f).as_dict().cloned())
+        .map(|f| {
+            let descendant = f
+                .get(b"DescendantFonts")
+                .and_then(|a| doc.resolve(a).as_array().and_then(|a| a.first().cloned()))
+                .and_then(|d| doc.resolve(&d).as_dict().map(|d| name(d, b"Subtype")));
+            (name(&f, b"Subtype"), name(&f, b"BaseFont"), descendant)
+        })
+        .collect()
+}
+
+/// Fill & Sign text over fonts that can be embedded is drawn with an embedded TrueType program
+/// (Type 0 / CIDFontType2), not the unembedded standard Helvetica or Type 3 glyphs of outlines,
+/// which have no hinting and look different from the document's own text at 7-12 pt.
+#[test]
+fn fill_and_sign_text_embeds_a_truetype_font_instead_of_type1_or_type3() {
+    if pdfcraft_fonts::company_font("Arial", false).is_none() {
+        eprintln!("skipping: built without company fonts");
+        return;
+    }
+    for contents in ["Ada Lovelace 1,234.50", "สวัสดี 123", "Ada ยอดรวม 1,234"] {
+        let mut doc = fixture();
+        let shape = Shape::Typewriter { rect: [100.0, 700.0, 260.0, 716.0], font_size: 10.0 };
+        let style = Style::default_for(&shape);
+        let i =
+            add_annotation(&mut doc, &NewAnnotation { page: 1, shape, style, contents: contents.into(), author: "Ada".into() }, &meta("x")).unwrap();
+        let doc = reopen(&doc);
+        let all = list(&doc, 1);
+        let fonts = ap_fonts(&doc, &all[i]);
+        assert!(fonts.iter().any(|(s, _, d)| s == "Type0" && d.as_deref() == Some("CIDFontType2")), "{contents}: no TrueType font in {fonts:?}");
+        assert!(fonts.iter().all(|(s, b, _)| s != "Type3" && b != "Helvetica"), "{contents}: Type 3 or Helvetica left in {fonts:?}");
+    }
 }

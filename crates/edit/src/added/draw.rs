@@ -22,7 +22,7 @@ pub(super) type LaidLine = (String, bool, usize, Vec<Piece>, f64);
 /// Where line `i` (`w` wide unstretched, with `spaces` spaces) starts in the box `r`, and its word
 /// spacing. `paragraphs` holds each line's paragraph: a line takes its paragraph's alignment, and
 /// every line of a justified paragraph but its last is stretched to the box's width.
-fn placed(t: &AddedText, r: [f64; 4], paragraphs: &[usize], i: usize, w: f64, spaces: usize, rtl: bool) -> (f64, f64) {
+pub(super) fn placed(t: &AddedText, r: [f64; 4], paragraphs: &[usize], i: usize, w: f64, spaces: usize, rtl: bool) -> (f64, f64) {
     let paragraph = paragraphs.get(i).copied().unwrap_or(0);
     let align = t.paragraph_align(paragraph);
     let ends_paragraph = paragraphs.get(i + 1) != Some(&paragraph);
@@ -121,6 +121,16 @@ pub(super) fn draw(doc: &mut Document, c: &Content, view: [f64; 6], taken: &Dict
     .into_bytes();
     match c {
         Content::Text(t) => {
+            // An embedded TrueType face when a company font shows the text; the standard font and
+            // the Type 3 shaped path below stay as the fallback.
+            if let Some(face) = super::embedded::face_for(t) {
+                let mut fonts = Dict::new();
+                if super::embedded::draw(doc, t, face, taken, &mut fonts, &mut out)? {
+                    res.set(b"Font".to_vec(), Object::Dict(fonts));
+                    out.extend_from_slice(b"Q\n");
+                    return Ok((out, res));
+                }
+            }
             let base = t.family.base_font(t.bold, t.italic);
             let name = font_name(base);
             let mut font = Dict::new();

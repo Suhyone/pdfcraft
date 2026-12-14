@@ -51,6 +51,7 @@ pub fn text_lines_height(lines: &[String], size: f64) -> f64 {
 
 use crate::{Document, NOTE_SIZE, Rgb, n};
 
+mod embedded;
 mod symbols;
 
 pub(crate) use symbols::display_stamp;
@@ -632,6 +633,8 @@ struct AppearanceContext<'a> {
     parts: PartOpacity,
     stroke: Option<Rgb>,
     width: f64,
+    /// An embedded TrueType face for Fill & Sign text ([`embedded::prepare`]).
+    embedded: Option<&'a embedded::EmbeddedFace>,
 }
 
 #[derive(Default)]
@@ -660,15 +663,28 @@ impl AppearanceDrawing {
 /// Text the standard fonts can't draw comes out as `?`: [`undrawable_text`] says which, and
 /// [`crate::set_appearance`] marks the annotation with it (`pdfcraft_fonts::UNDRAWN_MARK`).
 pub fn build(doc: &Document, d: &Dict) -> Option<Stream> {
-    build_on_page(doc, d, None)
+    build_on_page(doc, d, None, None)
 }
 
 /// [`build`] for an annotation on a page whose visible region is `page` (`Page::crop` in
 /// pdfcraft-model): a text markup, line, polyline, polygon or ink annotation whose points reach
 /// past its `/Rect` is drawn through them as far as the page shows ([`point_reach`]), and its
 /// appearance's `/BBox` says how far ([`widened_rect`]). Without a page it is drawn within `/Rect`.
-pub(crate) fn build_on_page(doc: &Document, d: &Dict, page: Option<[f64; 4]>) -> Option<Stream> {
-    let context = appearance_context(doc, d, page)?;
+pub(crate) use embedded::EmbeddedFace;
+
+/// Embed the TrueType face Fill & Sign text `d` is drawn with, if one covers it.
+pub(crate) fn embed_face(doc: &mut Document, d: &Dict) -> Option<EmbeddedFace> {
+    embedded::prepare(doc, d)
+}
+
+pub(crate) use embedded::drawn_embedded;
+
+#[cfg(test)]
+pub(crate) use embedded::legacy_text;
+
+pub(crate) fn build_on_page(doc: &Document, d: &Dict, page: Option<[f64; 4]>, embedded: Option<&embedded::EmbeddedFace>) -> Option<Stream> {
+    let mut context = appearance_context(doc, d, page)?;
+    context.embedded = embedded;
     let drawing = AppearanceDrawing::new(&context);
     match context.subtype {
         b"Text" => return draw_icon(&context, "Note", [1.0, 0.82, 0.0], drawing),
@@ -709,6 +725,7 @@ fn appearance_context<'a>(doc: &'a Document, d: &'a Dict, page: Option<[f64; 4]>
         parts: part_opacity(d),
         stroke: color(d, b"C")?,
         width: border_width(d),
+        embedded: None,
     })
 }
 
@@ -1557,12 +1574,13 @@ fn draw_free_text(context: &AppearanceContext<'_>, mut drawing: AppearanceDrawin
         n(rect[1]),
         n(rect[2] - rect[0]),
         n(rect[3] - rect[1]),
-        crate::text_style::resource_name(face),
+        context.embedded.map_or(crate::text_style::resource_name(face), |e| e.name()),
         n(size),
         rg(text_color)
     ));
     let mut out = c.into_bytes();
-    let lines = pdfcraft_fonts::wrap_with(&text, size, width, |s, size| text_width_in(face, s, size));
+    let embedded = context.embedded;
+    let lines = wrap_in(embedded, face, &text, size, width);
     let mut y = rect[3] - pad - size * reach(&lines)[0];
     if round {
         y -= ((rect[3] - rect[1] - 2.0 * pad - text_lines_height(&lines, size)) / 2.0).max(0.0);
@@ -1570,6 +1588,16 @@ fn draw_free_text(context: &AppearanceContext<'_>, mut drawing: AppearanceDrawin
     // Thai is shaped and drawn from the Thai face (Type 3 fonts in the form's resources, whose
     // streams `apply_appearance` stores in the document); the rest, and Thai it can't draw (as
     // `?`, which `undrawable_text` reports), in the box's standard face.
+    if let Some(e) = embedded {
+        e.show_lines(&mut out, &lines, (rect, pad, width, q), y, size);
+        out.extend_from_slice(b"ET\n");
+        res.set(b"Font".to_vec(), Object::Dict(e.fonts()));
+        let mut stream = form(full, &out, res);
+        if let Some(m) = matrix {
+            stream.dict.set(b"Matrix".to_vec(), Object::Array(m.iter().copied().map(Object::Real).collect()));
+        }
+        return Some(stream);
+    }
     let mut fonts = font_resources(face);
     let (pieces, shaped) = shaped_text::appearance_lines(&lines, &mut fonts);
     let mut current = None;
@@ -1602,4 +1630,12 @@ fn draw_icon(context: &AppearanceContext<'_>, name: &str, fallback: Rgb, mut dra
     let content = if name == "Note" { note_icon(&icon, col) } else { attach_icon(&icon, col) };
     drawing.content.push_str(&content);
     Some(form([0.0, 0.0, NOTE_SIZE, NOTE_SIZE], drawing.content.as_bytes(), drawing.resources))
+}
+
+/// `text` wrapped `width` wide in the embedded face, or else in the standard `face`.
+fn wrap_in(embedded: Option<&embedded::EmbeddedFace>, face: pdfcraft_fonts::Std14, text: &str, size: f64, width: f64) -> Vec<String> {
+    match embedded {
+        Some(e) => wrap_with(text, size, width, |s, size| e.width(s, size)),
+        None => wrap_with(text, size, width, |s, size| text_width_in(face, s, size)),
+    }
 }

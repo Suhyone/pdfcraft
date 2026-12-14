@@ -30,7 +30,9 @@ pub(crate) fn refuse_foreign_text(doc: &Document, d: &Dict) -> Result<(), AnnotE
 
 /// Thai typed into a text box (`free_text`) that this build can't draw (it has no Thai face): refused
 /// with what to do, rather than drawn as `?`.
-pub(crate) fn refuse_undrawable_thai(free_text: bool, text: &str) -> Result<(), AnnotError> {
+pub(crate) fn refuse_undrawable_thai(doc: &Document, d: &Dict, text: &str) -> Result<(), AnnotError> {
+    // Fill & Sign text an embedded company face draws (Tahoma...) needs no Thai face of ours.
+    let free_text = d.name(b"Subtype") == Some(b"FreeText") && !appearance::drawn_embedded(doc, d, text);
     match free_text.then(|| pdfcraft_fonts::shaped_text::thai_refusal(text)).flatten() {
         Some(why) => Err(AnnotError::Undrawable(why)),
         None => Ok(()),
@@ -301,7 +303,7 @@ pub fn set_contents(doc: &mut Document, page: usize, index: usize, text: &str, m
     let (_, r) = annot_ref(doc, page, index)?;
     let before = annot_dict(doc, r);
     let free_text = before.name(b"Subtype") == Some(b"FreeText");
-    refuse_undrawable_thai(free_text, text)?;
+    refuse_undrawable_thai(doc, &before_with_text(&before, text), text)?;
     let snug = free_text && is_snug(&before);
     // The text keeps the look it is drawn with (`/DA`, or `/DS` where it sets one).
     let style = text_style::text_style(&before, text_style::dr_face(doc, &before));
@@ -1571,4 +1573,11 @@ pub fn erase_ink(doc: &mut Document, page: usize, index: usize, path: &[[f64; 2]
     })?;
     set_appearance(doc, r)?;
     Ok(true)
+}
+
+/// `d` with `text` as its contents, to ask what would draw it.
+fn before_with_text(d: &Dict, text: &str) -> Dict {
+    let mut d = d.clone();
+    d.set(b"Contents".to_vec(), Object::String(pdfcraft_cos::PdfString::text(text)));
+    d
 }

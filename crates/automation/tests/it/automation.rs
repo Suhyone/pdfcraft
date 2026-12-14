@@ -11548,7 +11548,9 @@ fn thai_text_through_tools_saves_reopens_extracts_and_renders() {
     let doc = ok(&mut a, "doc_open", json!({"path": "a.pdf"}))["doc"].as_u64().unwrap();
     let text = "สวัสดี น้ำ ผู้ใช้ ปู่ ๑๒๓ Hello 123";
     let args = json!({"doc": doc, "page": 1, "text": text, "at": [10, 20], "size": 9});
-    if pdfcraft_fonts::document_thai_font().is_none() {
+    // Add text draws Thai from an embedded company face (Tahoma...) when one is built in, so only a
+    // build with neither that nor the craft-fonts Thai face refuses it.
+    if pdfcraft_fonts::document_thai_font().is_none() && pdfcraft_fonts::company_font("Tahoma", false).is_none() {
         assert!(a.call("page_add_text", &args).unwrap_err().to_string().contains("Thai"));
         assert_eq!(ok(&mut a, "content_list", json!({"doc": doc}))["count"], 0);
         return;
@@ -11588,10 +11590,16 @@ fn thai_in_fill_sign_text_comments_fields_and_page_marks_is_drawn_and_found() {
     ];
     if pdfcraft_fonts::document_thai_font().is_none() {
         for (tool, args) in calls {
+            // Fill & Sign text is drawn from an embedded company face (Tahoma...) when one is built in.
+            if tool == "fill_sign_add" && pdfcraft_fonts::company_font("Tahoma", false).is_some() {
+                ok(&mut a, tool, args);
+                continue;
+            }
             let err = a.call(tool, &args).unwrap_err().to_string();
             assert!(err.contains("Thai") && err.contains("CRAFT_FONTS_DIR"), "{tool}: {err}");
         }
-        assert_eq!(ok(&mut a, "comment_list", json!({"doc": doc}))["comments"].as_array().map(Vec::len), Some(0));
+        let drawn = usize::from(pdfcraft_fonts::company_font("Tahoma", false).is_some());
+        assert_eq!(ok(&mut a, "comment_list", json!({"doc": doc}))["comments"].as_array().map(Vec::len), Some(drawn));
         return;
     }
     for (tool, args) in calls {

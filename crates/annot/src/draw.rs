@@ -35,15 +35,20 @@ pub(crate) fn draw_appearance(doc: &mut Document, r: ObjRef) -> Result<(), Annot
     let subtype = String::from_utf8_lossy(d.name(b"Subtype").unwrap_or_default()).into_owned();
     let page = appearance::is_drawn_from_points(&d).then(|| page_box_listing(doc, r)).flatten();
     let direct = with_direct_values(doc, &d);
-    let Some(stream) = build_appearance(doc, &d, &direct, page) else { return Err(AnnotError::Unsupported(subtype)) };
-    let built = Built::new(stream, &direct);
+    // Fill & Sign text is drawn with an embedded TrueType face where one covers it.
+    let face = appearance::embed_face(doc, &direct);
+    let Some(stream) = build_appearance(doc, &d, &direct, page, face.as_ref()) else { return Err(AnnotError::Unsupported(subtype)) };
+    let mut built = Built::new(stream, &direct);
+    if face.is_some() {
+        built.missing = None;
+    }
     apply_appearance(doc, r, &d, built)
 }
 
 /// Whether [`set_appearance`] can draw the annotation `d`: read as the display reads it, with
 /// references followed and the same fallback. Edits check this before changing anything.
 pub(crate) fn can_draw(doc: &Document, d: &Dict) -> bool {
-    build_appearance(doc, d, &with_direct_values(doc, d), None).is_some()
+    build_appearance(doc, d, &with_direct_values(doc, d), None, None).is_some()
 }
 
 /// The visible region (`Page::crop`) of the page that lists `r` among its annotations: the page
@@ -89,12 +94,12 @@ fn page_with_inherited_boxes(doc: &Document, page: ObjRef) -> pdfcraft_model::Pa
 /// expensive half of [`set_appearance`]. `direct` is `d` with references followed
 /// ([`with_direct_values`]). Pure from the dictionary, the objects it points at and the page, so
 /// [`AppearanceCache`] can reuse it.
-fn build_appearance(doc: &Document, d: &Dict, direct: &Dict, page: Option<[f64; 4]>) -> Option<Stream> {
+fn build_appearance(doc: &Document, d: &Dict, direct: &Dict, page: Option<[f64; 4]>, face: Option<&appearance::EmbeddedFace>) -> Option<Stream> {
     // References followed first. Where that turns up something the builder doesn't draw (a
     // cloudy `/BE` on a square), the drawing made without them stays, rather than none.
-    let mut stream = match appearance::build_on_page(doc, direct, page) {
+    let mut stream = match appearance::build_on_page(doc, direct, page, face) {
         Some(stream) => stream,
-        None if !std::ptr::eq(direct, d) => appearance::build_on_page(doc, d, page)?,
+        None if !std::ptr::eq(direct, d) => appearance::build_on_page(doc, d, page, face)?,
         None => return None,
     };
     // Picture-stamp restyling must retain the placement's page-axis correction.
@@ -412,7 +417,7 @@ pub fn with_missing_appearances_cached(doc: &Document, cache: &mut AppearanceCac
                 appearance::display_stamp(&bare)
             };
             let direct = with_direct_values_within(doc, &d, &mut budget);
-            let Some(stream) = build_appearance(doc, &d, &direct, crop).or_else(other_stamp) else { continue };
+            let Some(stream) = build_appearance(doc, &d, &direct, crop, None).or_else(other_stamp) else { continue };
             let built = Built::new(stream, &direct);
             cache.insert(r, crop, &built);
             // Fails only when `r` isn't a dictionary, which the build just ruled out.
