@@ -21,6 +21,20 @@ pub use pdfcraft_ocr::{
 
 use crate::{DocId, Edit, EditError, Session};
 
+/// Whether an installed Tesseract could read `language` (a code from its allow-list, which includes
+/// Thai). The built-in models read English only; on the web build there is no Tesseract.
+pub fn tesseract_reads(language: &str) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        pdfcraft_ocr::tesseract::LANGUAGE_CODES.iter().any(|(code, _)| *code == language)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = language;
+        false
+    }
+}
+
 pub mod dictionary;
 pub(crate) mod layer;
 

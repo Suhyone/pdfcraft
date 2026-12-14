@@ -537,11 +537,26 @@
       renderPill();
       canvas.dispatchEvent(new CustomEvent("pdfcraft:open", { detail: { name: docName, bytes } }));
       showToast(`Opened "${docName}"`, "ok", 2200);
+      offlineP.then((o) => o && o.offerRecovery());
     } catch (err) {
       console.error("bridge.js: failed to load PDF from PHP:", err);
       showToast(`Could not open the PDF (${err.message})`, "err", 6000);
       window.alert(`Could not open the PDF from the server (${err.message})`);
     }
+  });
+
+  // Logout on a shared computer: the company page asks this page (same origin) to forget the PDFs and
+  // unsent work this browser keeps. Answer: { type: "company-pdf:offline-cleared", cleared, unsent }.
+  // With unsent work the data stays unless the request has discardUnsent: true (warn the user first).
+  window.addEventListener("message", async (event) => {
+    if (event.origin !== window.location.origin || event.data?.type !== "company-pdf:clear-offline") return;
+    let result = { cleared: false, unsent: 0 };
+    try {
+      result = await (await import("./offline.js")).clearOfflineData({ discardUnsent: event.data.discardUnsent === true });
+    } catch (err) {
+      console.warn("bridge.js: clearing offline data failed", err);
+    }
+    if (event.source) event.source.postMessage({ type: "company-pdf:offline-cleared", ...result }, window.location.origin);
   });
 
   window.addEventListener("message", (event) => {
@@ -564,6 +579,77 @@
     }
   });
 
+  // 9b. Offline safety (offline.js, sw.js): a save the network drops is kept in this browser and sent
+  // again when the connection returns; the app and the opened PDF stay available while offline.
+  let offlineP = Promise.resolve(null);
+  const uploadQueued = async (rec) => {
+    const bytes = new Uint8Array(rec.bytes);
+    const form = new FormData();
+    form.append("kind", "checkpoint");
+    form.append("file", new Blob([bytes], { type: "application/pdf" }), rec.name);
+    form.append("name", rec.name);
+    form.append("save_as", rec.saveAs ? "1" : "0");
+    form.append("base_offset", "0");
+    form.append("base_sha256", "");
+    form.append("result_size", String(bytes.byteLength));
+    form.append("result_sha256", await sha256Hex(bytes));
+    form.append("summary", "Saved after the connection returned");
+    const headers = { "X-Requested-With": "XMLHttpRequest" };
+    if (rec.version) headers["If-Match"] = rec.version;
+    const res = await fetch(saveUrl, { method: "POST", body: form, credentials: "same-origin", headers });
+    const text = (await res.text()).trim();
+    let reply = null;
+    if (text.startsWith("{")) {
+      try { reply = JSON.parse(text); } catch {}
+    }
+    if (!res.ok || (reply ? reply.ok === false : text && text !== "ok")) {
+      const e = new Error(reply?.error || (text && text.length <= 120 && !text.startsWith("<") ? text : `HTTP ${res.status}`));
+      e.status = res.status;
+      throw e;
+    }
+    return reply || {};
+  };
+  // Safety copies of unsaved edits from the app (every ~15 s while the document changes).
+  canvas.addEventListener("pdfcraft:autosave", (e) => {
+    const d = e.detail;
+    if (!d || !d.bytes) return;
+    offlineP.then((o) => o && o.draft({ name: d.name || docName, bytes: new Uint8Array(d.bytes), version: currentVersion }));
+  });
+  if (isCompanyMode && !readOnly && saveUrl) {
+    offlineP = import("./offline.js")
+      .then((m) => {
+        m.registerOfflineApp("./sw.js");
+        return m.createOffline({
+          key: saveUrl,
+          toast: (msg, kind, ms) => showToast(msg, kind, ms),
+          upload: uploadQueued,
+          openCopy: (bytes, name, version) => {
+            if (version) currentVersion = version;
+            lastSavedBytes = null;
+            lastSavedSha256 = "";
+            canvas.dispatchEvent(new CustomEvent("pdfcraft:open", { detail: { name: name || docName, bytes: bytes.buffer } }));
+          },
+          onSent: (_rec, version) => {
+            if (version) currentVersion = version;
+            lastSavedBytes = null; // the next save is a full checkpoint
+            lastSavedSha256 = "";
+            renderPill();
+          },
+          text: {
+            queued: "No connection to the server. Your save is kept on this computer and will be sent when the connection returns. Keep this tab open.",
+            sent: "The connection is back: your kept save has been sent to the server.",
+            refused: (why) => `The server did not accept the kept save (${why || "refused"}). It is still kept on this computer; reopen this page to get it back.`,
+            found: (when) => `Changes saved on this computer at ${when} were never sent to the server.\n\nOK = open them now (then save to send them)\nCancel = decide later`,
+            download: "Download the unsent copy as a file instead?",
+          },
+        });
+      })
+      .catch((e) => {
+        console.warn("bridge.js: offline safety unavailable:", e);
+        return null;
+      });
+  }
+
   // 10. Save
   canvas.addEventListener("pdfcraft:save", async (event) => {
     const { name, bytes, saveAs } = event.detail;
@@ -585,8 +671,10 @@
       return;
     }
     saving = true;
+    let keepBytes = null;
     try {
       const nextBytes = new Uint8Array(bytes);
+      keepBytes = nextBytes;
       const nextSha = await sha256Hex(nextBytes);
       if (deltaCapable && lastSavedBytes && nextBytes.byteLength === lastSavedBytes.byteLength && nextSha === lastSavedSha256) {
         showToast("No new changes", "", 2500);
@@ -622,15 +710,26 @@
       form.append("summary", summary);
       const headers = { "X-Requested-With": "XMLHttpRequest" };
       if (currentVersion) headers["If-Match"] = currentVersion;
-      const res = await fetch(saveUrl, { method: "POST", body: form, credentials: "same-origin", headers });
+      let res;
+      try {
+        res = await fetch(saveUrl, { method: "POST", body: form, credentials: "same-origin", headers });
+      } catch (netErr) {
+        netErr.status = 0; // no connection
+        throw netErr;
+      }
       const text = (await res.text()).trim();
       let reply = null;
       if (text.startsWith("{")) {
         try { reply = JSON.parse(text); } catch {}
       }
       if (!res.ok || (reply ? reply.ok === false : text && text !== "ok")) {
-        throw new Error(reply?.error || (!res.ok || !text ? `HTTP ${res.status}` : text.slice(0, 120)));
+        const short = text && text.length <= 120 && !text.startsWith("<") ? text : "";
+        const e = new Error(reply?.error || (!res.ok ? (short ? `HTTP ${res.status}: ${short}` : `HTTP ${res.status}`) : text ? text.slice(0, 120) : `HTTP ${res.status}`));
+        e.status = res.status;
+        throw e;
       }
+      const offlineNow = await offlineP;
+      if (offlineNow) await offlineNow.sent(); // what an earlier offline save kept is now superseded
       if (reply && reply.version !== undefined && reply.version !== null && reply.version !== "") {
         currentVersion = String(reply.version);
       }
@@ -652,6 +751,11 @@
         );
       }
     } catch (err) {
+      const offlineNow = await offlineP;
+      if (offlineNow && keepBytes && offlineNow.isRetryable(err)) {
+        // The network or server is down, not a refusal: keep the bytes and send them later.
+        if (await offlineNow.queue({ name: finalName, bytes: keepBytes, version: currentVersion, saveAs })) return;
+      }
       console.error("bridge.js: failed to save PDF to PHP:", err);
       showToast(`Save failed (${err.message})`, "err", 6000);
       window.alert(`Could not save the PDF to the server (${err.message})`);

@@ -1232,6 +1232,9 @@ fn thai_a_field_font_cannot_hold_is_drawn_from_the_thai_face() {
         assert!(!need_appearances(&doc) && undrawn_fields(&doc).is_empty());
         return;
     }
+    if pdfcraft_fonts::craft_thai_font().is_none() {
+        return;
+    }
     set_value(&mut doc, "name", &FieldValue::Text(thai.into())).unwrap();
     set_value(&mut doc, "big", &FieldValue::Text(thai.into())).unwrap();
     set_value(&mut doc, "note", &FieldValue::Text(format!("น้ำฎู {thai}\nปั้น ฎู"))).unwrap();

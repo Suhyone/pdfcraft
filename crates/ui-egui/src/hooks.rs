@@ -29,3 +29,8 @@ pub type HostSaveFn = Box<dyn Fn(&str, &[u8], bool) -> Result<(), String>>;
 /// Told every frame whether any tab has unsaved work, or an OCR review is not yet accepted or
 /// rejected, so a host page can warn before leaving.
 pub type HostDirtyFn = Box<dyn FnMut(bool)>;
+
+/// Hands the embedding page a copy of unsaved work `(name, bytes)` every few seconds while it
+/// changes, so the page can keep it where a power loss or a crashed tab leaves it (web). It is
+/// a safety copy, not a save: nothing is written to the document's real destination.
+pub type HostAutosaveFn = Box<dyn FnMut(&str, &[u8]) -> Result<(), String>>;

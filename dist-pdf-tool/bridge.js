@@ -246,6 +246,7 @@
       if (head !== "%PDF-") throw new Error("Invalid PDF response from server");
       canvas.dispatchEvent(new CustomEvent("pdfcraft:open", { detail: { name: docName, bytes } }));
       showToast(`เปิดเอกสาร "${docName}" เรียบร้อยแล้ว`, "ok", 2200);
+      offlineP.then((o) => o && o.offerRecovery());
     } catch (err) {
       console.error("bridge.js: failed to load PDF from PHP:", err);
       showToast(`ไม่สามารถเปิดไฟล์ PDF ได้ (${err.message})`, "err", 6000);
@@ -254,6 +255,20 @@
   });
 
   // Ask from the host page: save through the app, same origin only.
+  // Logout on a shared computer: the company page asks this page (same origin) to forget the PDFs and
+  // unsent work this browser keeps. Answer: { type: "company-pdf:offline-cleared", cleared, unsent }.
+  // With unsent work the data stays unless the request has discardUnsent: true (warn the user first).
+  window.addEventListener("message", async (event) => {
+    if (event.origin !== window.location.origin || event.data?.type !== "company-pdf:clear-offline") return;
+    let result = { cleared: false, unsent: 0 };
+    try {
+      result = await (await import("./offline.js")).clearOfflineData({ discardUnsent: event.data.discardUnsent === true });
+    } catch (err) {
+      console.warn("bridge.js: clearing offline data failed", err);
+    }
+    if (event.source) event.source.postMessage({ type: "company-pdf:offline-cleared", ...result }, window.location.origin);
+  });
+
   window.addEventListener("message", (event) => {
     if (event.origin !== window.location.origin || event.data?.type !== "company-pdf:trigger-save") return;
     canvas.focus();
@@ -274,6 +289,63 @@
     }
   });
 
+  // 5b. ความปลอดภัยเมื่อเน็ตล่ม (offline.js, sw.js): ถ้าบันทึกไม่ถึงเซิร์ฟเวอร์ ไฟล์จะถูกเก็บไว้ในเครื่องนี้
+  // แล้วส่งใหม่อัตโนมัติเมื่อเน็ตกลับมา; ตัวโปรแกรมและไฟล์ PDF ที่เปิดอยู่ยังเปิดซ้ำได้ขณะออฟไลน์
+  let offlineP = Promise.resolve(null);
+  const uploadQueued = async (rec) => {
+    const form = new FormData();
+    form.append("file", new Blob([rec.bytes], { type: "application/pdf" }), rec.name);
+    form.append("name", rec.name);
+    form.append("save_as", rec.saveAs ? "1" : "0");
+    const headers = { "X-Requested-With": "XMLHttpRequest" };
+    if (rec.version) headers["If-Match"] = rec.version;
+    const res = await fetch(saveUrl, { method: "POST", body: form, credentials: "same-origin", headers });
+    const text = (await res.text()).trim();
+    let reply = null;
+    if (text.startsWith("{")) {
+      try { reply = JSON.parse(text); } catch {}
+    }
+    if (!res.ok || (text && text !== "ok" && !text.startsWith("{"))) {
+      const e = new Error(text && text.length <= 120 && !text.startsWith("<") ? text : `HTTP ${res.status}`);
+      e.status = res.status;
+      throw e;
+    }
+    return reply || {};
+  };
+  // Safety copies of unsaved edits from the app (every ~15 s while the document changes).
+  canvas.addEventListener("pdfcraft:autosave", (e) => {
+    const d = e.detail;
+    if (!d || !d.bytes) return;
+    offlineP.then((o) => o && o.draft({ name: d.name || docName, bytes: new Uint8Array(d.bytes), version: currentVersion }));
+  });
+  if (!readOnly && saveUrl) {
+    offlineP = import("./offline.js")
+      .then((m) => {
+        m.registerOfflineApp("./sw.js");
+        return m.createOffline({
+          key: saveUrl,
+          toast: (msg, kind, ms) => showToast(msg, kind, ms),
+          upload: uploadQueued,
+          openCopy: (bytes, name, version) => {
+            if (version) currentVersion = version;
+            canvas.dispatchEvent(new CustomEvent("pdfcraft:open", { detail: { name: name || docName, bytes: bytes.buffer } }));
+          },
+          onSent: (_rec, version) => { if (version) currentVersion = version; },
+          text: {
+            queued: "เชื่อมต่อเซิร์ฟเวอร์ไม่ได้ ระบบเก็บงานที่บันทึกไว้ในเครื่องนี้แล้ว และจะส่งให้อัตโนมัติเมื่อเน็ตกลับมา อย่าเพิ่งปิดแท็บนี้",
+            sent: "เน็ตกลับมาแล้ว: ส่งงานที่เก็บไว้เข้าเซิร์ฟเวอร์เรียบร้อย",
+            refused: (why) => `เซิร์ฟเวอร์ไม่รับงานที่เก็บไว้ (${why || "ถูกปฏิเสธ"}) งานยังอยู่ในเครื่องนี้ เปิดหน้านี้ใหม่เพื่อเรียกกลับมา`,
+            found: (when) => `พบงานที่บันทึกไว้ในเครื่องนี้เมื่อ ${when} แต่ยังไม่เคยถูกส่งเข้าเซิร์ฟเวอร์\n\nตกลง = เปิดงานนั้นเดี๋ยวนี้ (แล้วกดบันทึกเพื่อส่ง)\nยกเลิก = ตัดสินใจทีหลัง`,
+            download: "ต้องการดาวน์โหลดไฟล์ที่ยังไม่ได้ส่งเก็บไว้แทนหรือไม่?",
+          },
+        });
+      })
+      .catch((e) => {
+        console.warn("bridge.js: offline safety unavailable:", e);
+        return null;
+      });
+  }
+
   // 6. Save the PDF back to PHP (UTF-8 filenames supported)
   canvas.addEventListener("pdfcraft:save", async (event) => {
     const { name, bytes, saveAs } = event.detail;
@@ -283,14 +355,22 @@
     }
     const finalName = (name || docName).trim() || "document.pdf";
     showToast(`กำลังบันทึก "${finalName}" เข้าสู่ระบบ...`, "", 0);
+    let keepBytes = null;
     try {
+      keepBytes = new Uint8Array(bytes);
       const form = new FormData();
       form.append("file", new Blob([bytes], { type: "application/pdf" }), finalName);
       form.append("name", finalName);
       form.append("save_as", saveAs ? "1" : "0");
       const headers = { "X-Requested-With": "XMLHttpRequest" };
       if (currentVersion) headers["If-Match"] = currentVersion;
-      const res = await fetch(saveUrl, { method: "POST", body: form, credentials: "same-origin", headers });
+      let res;
+      try {
+        res = await fetch(saveUrl, { method: "POST", body: form, credentials: "same-origin", headers });
+      } catch (netErr) {
+        netErr.status = 0; // ไม่มีการเชื่อมต่อ
+        throw netErr;
+      }
       const text = (await res.text()).trim();
       if (text.startsWith("{")) {
         try {
@@ -300,8 +380,13 @@
       }
       if (!res.ok || (text && text !== "ok" && !text.startsWith("{"))) {
         // An error page is not shown whole: give the status, or a short message from the server.
-        throw new Error(!res.ok || !text ? `HTTP ${res.status}` : text.slice(0, 120));
+        const short = text && text.length <= 120 && !text.startsWith("<") ? text : "";
+        const e = new Error(!res.ok ? (short ? `HTTP ${res.status}: ${short}` : `HTTP ${res.status}`) : (text ? text.slice(0, 120) : `HTTP ${res.status}`));
+        e.status = res.status;
+        throw e;
       }
+      const offlineNow = await offlineP;
+      if (offlineNow) await offlineNow.sent(); // งานที่เคยเก็บไว้ถูกแทนที่แล้ว
       showToast(`บันทึก "${finalName}" เรียบร้อยแล้ว`, "ok", 3500);
       if (window.parent && window.parent !== window) {
         window.parent.postMessage(
@@ -310,6 +395,11 @@
         );
       }
     } catch (err) {
+      const offlineNow = await offlineP;
+      if (offlineNow && keepBytes && offlineNow.isRetryable(err)) {
+        // เน็ตหรือเซิร์ฟเวอร์ล่ม ไม่ใช่การปฏิเสธไฟล์: เก็บไว้แล้วส่งทีหลัง
+        if (await offlineNow.queue({ name: finalName, bytes: keepBytes, version: currentVersion, saveAs })) return;
+      }
       console.error("bridge.js: failed to save PDF to PHP:", err);
       showToast(`บันทึกไม่สำเร็จ (${err.message})`, "err", 6000);
       window.alert(`บันทึกไฟล์ PDF ไปยังเซิร์ฟเวอร์ไม่สำเร็จ (${err.message})`);

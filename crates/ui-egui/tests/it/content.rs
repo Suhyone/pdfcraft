@@ -394,11 +394,11 @@ fn a_kept_draft_goes_with_its_deleted_page() {
 
 #[test]
 fn typing_thai_text_keeps_marks_and_commits_to_page() {
-    if pdfcraft_fonts::document_thai_font().is_none() {
+    if pdfcraft_fonts::craft_thai_font().is_none() {
         return;
     }
     let fonts = pdfcraft_ui_egui::theme::font_definitions();
-    let face = pdfcraft_fonts::document_thai_font().unwrap();
+    let face = pdfcraft_fonts::craft_thai_font().unwrap();
     assert!(fonts.families[&egui::FontFamily::Proportional].contains(&face.name()));
     let mut h = harness();
     assert!(h.state_mut().execute("edit.text"));

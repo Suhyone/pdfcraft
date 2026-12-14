@@ -8,6 +8,8 @@
     <!-- Recognises text off the page's thread (crates/ui-egui/src/workflows/ocr_web.rs). -->
     <link data-trunk rel="rust" href="../pdfcraft-ocr-worker/Cargo.toml" data-type="worker" data-loader-shim data-bindgen-target="web" data-wasm-opt="3" />
     <link data-trunk rel="copy-file" href="bridge.js" />
+    <link data-trunk rel="copy-file" href="offline.js" />
+    <link data-trunk rel="copy-file" href="sw.js" />
     <style>
       html, body { margin: 0; height: 100%; overflow: hidden; background: #f1f1f3; }
       canvas { width: 100%; height: 100%; display: block; outline: none; }

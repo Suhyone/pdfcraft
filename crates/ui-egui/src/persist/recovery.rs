@@ -30,6 +30,9 @@ use crate::PdfCraftApp;
 /// How often unsaved changes are written to the recovery folder.
 pub const AUTOSAVE_SECS: f64 = 60.0;
 
+/// How often the embedding page (web) gets a safety copy of unsaved work.
+pub const HOST_AUTOSAVE_SECS: f64 = 15.0;
+
 /// What a recovery entry records next to the PDF bytes.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RecoveryMeta {
@@ -407,6 +410,42 @@ impl PdfCraftApp {
         if self.session.has_pending_autosave() {
             let next = self.last_autosave.unwrap_or(now) + std::time::Duration::from_secs_f64(AUTOSAVE_SECS);
             ctx.request_repaint_after(next.saturating_duration_since(now));
+        }
+    }
+
+    /// Give the embedding page (web) a safety copy of each document changed since the last one,
+    /// at most every [`HOST_AUTOSAVE_SECS`]. The page keeps it where a power loss or a crashed
+    /// tab leaves it. A copy the page refuses stays due, so the next round sends it again.
+    pub(crate) fn host_autosave_tick(&mut self, ctx: &egui::Context, now: web_time::Instant) {
+        if self.host_autosave.is_none() {
+            return;
+        }
+        let interval = std::time::Duration::from_secs_f64(HOST_AUTOSAVE_SECS);
+        if let Some(last) = self.last_host_autosave
+            && now.duration_since(last) < interval
+        {
+            if self.session.has_pending_autosave() {
+                ctx.request_repaint_after(interval.saturating_sub(now.duration_since(last)));
+            }
+            return;
+        }
+        let snaps = self.session.autosave_snapshots();
+        if snaps.is_empty() {
+            return; // nothing changed: the first change is sent at once, the next after the interval
+        }
+        self.last_host_autosave = Some(now);
+        for snap in snaps {
+            let sent = match self.host_autosave.as_mut() {
+                Some(send) => send(&snap.name, &snap.bytes),
+                None => return,
+            };
+            if let Err(e) = sent {
+                log::warn!("host autosave failed: {e}");
+                self.session.autosave_failed(snap.doc);
+            }
+        }
+        if self.session.has_pending_autosave() {
+            ctx.request_repaint_after(interval);
         }
     }
 

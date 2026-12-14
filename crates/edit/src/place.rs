@@ -588,3 +588,51 @@ pub(crate) fn undrawable(c: char) -> EditError {
 pub fn undrawable_message(c: char) -> String {
     format!("the standard fonts can't draw \"{c}\" (U+{:04X}); only Western European characters can be added as text for now", u32::from(c))
 }
+
+/// The plain rectangular clip (`x y w h re W n`) that bounds the text object whose `BT` is
+/// operator `bt`, grown to hold `reach` (user space, [`Reach::bounds`]) when text rewritten there
+/// would otherwise be cut off by it. Exporters that draw each line inside a clip of its own box
+/// (B-Pen, PDFsharp) would otherwise lose the end of a longer replacement without any error.
+/// Returns the index of the clip's `re` and the `re` that replaces it, or `None` when there is no
+/// such clip, it is not a rectangle, the matrix changes after it (`cm`), or it already holds
+/// `reach`. The clip only ever grows.
+pub(crate) fn widened_clip(ops: &[pdfcraft_content::Op], bt: usize, ctm: [f64; 6], reach: [f64; 4]) -> Option<(usize, pdfcraft_content::Op)> {
+    let mut depth = 0usize;
+    let mut i = bt.min(ops.len());
+    let clip = loop {
+        i = i.checked_sub(1)?;
+        let op = ops.get(i)?;
+        match op.op.as_slice() {
+            b"Q" => depth = depth.saturating_add(1),
+            b"q" => depth = depth.saturating_sub(1),
+            b"cm" if depth == 0 => return None,
+            b"n" if depth == 0 => {
+                let w = ops.get(i.checked_sub(1)?)?;
+                if w.is("W") || w.is("W*") {
+                    break i.checked_sub(2)?;
+                }
+            }
+            _ => {}
+        }
+    };
+    let re = ops.get(clip).filter(|op| op.is("re"))?;
+    let [x, y, w, h] = re.nums::<4>()?;
+    let inverse = pdfcraft_content::Matrix(ctm).invert()?;
+    let corners = [(reach[0], reach[1]), (reach[2], reach[1]), (reach[0], reach[3]), (reach[2], reach[3])].map(|(px, py)| inverse.apply(px, py));
+    let (mut left, mut bottom, mut right, mut top) = (x.min(x + w), y.min(y + h), x.max(x + w), y.max(y + h));
+    let old = [left, bottom, right, top];
+    for (px, py) in corners {
+        if !(px.is_finite() && py.is_finite()) {
+            return None;
+        }
+        left = left.min(px);
+        bottom = bottom.min(py);
+        right = right.max(px);
+        top = top.max(py);
+    }
+    if [left, bottom, right, top] == old {
+        return None;
+    }
+    let n = pdfcraft_content::num;
+    Some((clip, pdfcraft_content::Op::new("re", vec![n(left), n(bottom), n(right - left), n(top - bottom)])))
+}

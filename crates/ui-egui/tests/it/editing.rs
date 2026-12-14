@@ -6371,6 +6371,48 @@ fn host_dirty_hears_when_unsaved_work_appears_and_goes() {
 }
 
 #[test]
+fn host_autosave_gets_a_copy_of_unsaved_work_once_and_not_of_clean_documents() {
+    let copies = std::sync::Arc::new(std::sync::Mutex::new(Vec::<(String, usize)>::new()));
+    let sink = copies.clone();
+    let mut h = harness(2, move |app| {
+        app.set_option("organize", "on").unwrap();
+        app.host_autosave = Some(Box::new(move |name, bytes| {
+            sink.lock().unwrap().push((name.to_string(), bytes.len()));
+            Ok(())
+        }));
+    });
+    h.run_steps(3);
+    assert!(copies.lock().unwrap().is_empty(), "a freshly opened document has nothing to keep");
+    h.get_by_label("Rotate clockwise").click();
+    h.run_steps(3);
+    let got = copies.lock().unwrap().clone();
+    assert_eq!(got.len(), 1, "the first change is handed over at once, once: {got:?}");
+    assert!(got[0].1 > 0, "the copy holds the document");
+    h.run_steps(3);
+    assert_eq!(copies.lock().unwrap().len(), 1, "an unchanged document is not sent again");
+}
+
+#[test]
+fn the_top_bar_has_undo_and_redo_buttons_for_new_users() {
+    let mut h = harness(2, |app| {
+        app.set_option("organize", "on").unwrap();
+    });
+    assert!(h.state().session.get(h.state().views[0].id).unwrap().can_undo().is_none(), "nothing to undo yet");
+    h.get_by_label("Rotate clockwise").click();
+    h.run_steps(3);
+    assert!(h.state().session.get(h.state().views[0].id).unwrap().can_undo().is_some(), "the rotation is an undo step");
+    // The top bar's own button (its name holds the shortcut), not the menu item.
+    h.get_by_label_contains("Undo (").click();
+    h.run_steps(3);
+    let doc = h.state().session.get(h.state().views[0].id).unwrap();
+    assert!(doc.can_undo().is_none(), "the button took the rotation back");
+    assert!(doc.can_redo().is_some(), "and it can be redone");
+    h.get_by_label_contains("Redo (").click();
+    h.run_steps(3);
+    assert!(h.state().session.get(h.state().views[0].id).unwrap().can_undo().is_some(), "the Redo button put it back");
+}
+
+#[test]
 fn one_editor_contains_mixed_styles_and_visual_rows() {
     let _gpu = gpu();
     let bytes = source_font_fixture_with_text(

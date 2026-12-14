@@ -162,8 +162,12 @@ impl Automation {
             }
         };
         let same_file = explicit.is_none() || doc.path.as_deref().is_some_and(|p| Path::new(p) == target);
-        // Saving to a new file is a full rewrite unless asked otherwise, like Save As.
-        let full = a.opt_bool("full")?.unwrap_or(!same_file);
+        // Saving to a new file is a full rewrite unless asked otherwise, like Save As. A signed
+        // document can't be rewritten (it would invalidate its signatures), so a copy of it is
+        // an incremental save by default: the file keeps the signed revision and appends the
+        // edits, and its signatures then report those changes instead of the save being refused.
+        let signed = doc.is_signed();
+        let full = a.opt_bool("full")?.unwrap_or(!same_file && !signed);
         let flatten_fill_sign = a.opt_bool("flatten_fill_sign")?.unwrap_or(false);
         if flatten_fill_sign {
             self.apply(a, Edit::FlattenFillSign)?;
