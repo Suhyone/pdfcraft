@@ -154,6 +154,8 @@ pub fn document_japanese_fonts_for_style(serif: bool, bold: bool) -> Vec<&'stati
 
 /// The scripts the bundled Inter faces are for.
 static LATIN_SCRIPTS: &[&str] = &["Latn", "Cyrl", "Grek"];
+static LATIN_THAI_SCRIPTS: &[&str] = &["Latn", "Cyrl", "Grek", "Thai"];
+static THAI_SCRIPTS: &[&str] = &["Thai"];
 
 /// The bundled Latin document faces (`assets/fonts`, OFL): every build has them, unlike
 /// craft-fonts. The Japanese faces carry only part of the Cyrillic (`привет` yes, Uzbek `қизил`
@@ -171,8 +173,8 @@ pub fn document_latin_fonts(bold: bool) -> Vec<&'static CraftFont> {
 }
 
 pub static COMPANY_FONTS: &[CraftFont] = &[
-    CraftFont { family: "Tahoma", style: "Regular", scripts: LATIN_SCRIPTS, bytes: include_bytes!("../../../assets/fonts/company/Tahoma-Regular.ttf") },
-    CraftFont { family: "Tahoma", style: "Bold", scripts: LATIN_SCRIPTS, bytes: include_bytes!("../../../assets/fonts/company/Tahoma-Bold.ttf") },
+    CraftFont { family: "Tahoma", style: "Regular", scripts: LATIN_THAI_SCRIPTS, bytes: include_bytes!("../../../assets/fonts/company/Tahoma-Regular.ttf") },
+    CraftFont { family: "Tahoma", style: "Bold", scripts: LATIN_THAI_SCRIPTS, bytes: include_bytes!("../../../assets/fonts/company/Tahoma-Bold.ttf") },
     CraftFont { family: "THSarabunPSK", style: "Regular", scripts: &["Thai"], bytes: include_bytes!("../../../assets/fonts/company/THSarabunPSK-Regular.ttf") },
     CraftFont { family: "THSarabunPSK", style: "Bold", scripts: &["Thai"], bytes: include_bytes!("../../../assets/fonts/company/THSarabunPSK-Bold.ttf") },
     CraftFont { family: "Arial", style: "Regular", scripts: LATIN_SCRIPTS, bytes: include_bytes!("../../../assets/fonts/company/Arial-Regular.ttf") },
@@ -222,6 +224,21 @@ pub fn extra_families() -> Vec<String> {
     out
 }
 
+/// The scripts a registered font is for, from the letters its cmap maps: Thai (U+0E00..=U+0E7F),
+/// Latin ('A'), both, or Latin when it has neither (the default for an extra font).
+fn scripts_of(bytes: &[u8]) -> &'static [&'static str] {
+    use skrifa::MetadataProvider;
+    let Ok(font) = skrifa::FontRef::new(bytes) else { return LATIN_SCRIPTS };
+    let map = font.charmap();
+    let mapped = |c: char| map.map(c).is_some_and(|g| g.to_u32() != 0);
+    let thai = ('\u{0e01}'..='\u{0e2e}').any(mapped);
+    match (thai, mapped('A')) {
+        (true, true) => LATIN_THAI_SCRIPTS,
+        (true, false) => THAI_SCRIPTS,
+        _ => LATIN_SCRIPTS,
+    }
+}
+
 pub fn register_extra_font_raw(family: String, style: String, bytes: Vec<u8>) -> Result<&'static CraftFont, String> {
     let mut guard = extra_fonts_lock().write().map_err(|_| "extra font registry lock poisoned".to_owned())?;
     if let Some(existing) = guard.iter().find(|f| f.family.eq_ignore_ascii_case(&family) && f.style.eq_ignore_ascii_case(&style)) {
@@ -233,7 +250,7 @@ pub fn register_extra_font_raw(family: String, style: String, bytes: Vec<u8>) ->
     let font = Box::leak(Box::new(CraftFont {
         family: Box::leak(family.into_boxed_str()),
         style: Box::leak(style.into_boxed_str()),
-        scripts: LATIN_SCRIPTS,
+        scripts: scripts_of(&bytes),
         bytes: Box::leak(bytes.into_boxed_slice()),
     }));
     guard.push(font);
@@ -455,5 +472,27 @@ mod tests {
             assert_eq!(ui.first().map(|f| f.family), Some("BIZ UDPGothic"));
         }
         assert_eq!(document_japanese_font().map(|f| f.family), Some("Shippori Mincho"));
+    }
+
+    /// A registered font that has Thai letters is for `Thai`, one that also has Latin letters for
+    /// both, and a Latin-only one for `Latn`. Each uses its own family name, so no test shares a
+    /// registry entry with another.
+    #[test]
+    fn registered_fonts_get_the_scripts_their_cmap_has() {
+        let faces: [(&str, &[u8], bool, bool); 2] = [
+            ("ZZ Scripts Inter", include_bytes!("../../../assets/fonts/Inter-Regular.ttf"), true, false),
+            ("ZZ Scripts Tahoma", include_bytes!("../../../assets/fonts/company/Tahoma-Regular.ttf"), true, true),
+        ];
+        for (family, bytes, latin, thai) in faces {
+            let font = register_extra_font_raw(family.into(), "Regular".into(), bytes.to_vec()).unwrap();
+            assert_eq!((font.covers("Latn"), font.covers("Thai")), (latin, thai), "{family}: {:?}", font.scripts);
+        }
+        let thai_only = register_extra_font_raw(
+            "ZZ Scripts Sarabun".into(),
+            "Regular".into(),
+            include_bytes!("../../../assets/fonts/company/THSarabunPSK-Regular.ttf").to_vec(),
+        )
+        .unwrap();
+        assert!(thai_only.covers("Thai"), "{:?}", thai_only.scripts);
     }
 }
