@@ -2365,7 +2365,7 @@ fn cyrillic_in_a_serif_line_falls_back_to_a_face_that_has_it() {
 fn mixed_source_subset_without_space_keeps_fallback_runs_after_reopen() {
     let draft = "a қ b a қ b";
     for align in [added::Align::Left, added::Align::Center, added::Align::Justify] {
-        let mut doc = text_page("BT /F2 12 Tf 72 700 Td (ab) Tj ET");
+        let mut doc = bare_f2_page("BT /F2 12 Tf 72 700 Td (ab) Tj ET");
         let original = doc.get(pdfcraft_cos::ObjRef::new(6, 0)).as_ref().clone();
         let style = text::BlockStyle { width: Some(36.0), align: Some(align), char_spacing: Some(1.25), scale: Some(80.0), ..Default::default() };
         text::rewrite_block(&mut doc, 0, 0, Some(draft), &style).unwrap();
@@ -2387,7 +2387,7 @@ fn mixed_source_subset_without_space_keeps_fallback_runs_after_reopen() {
 fn uzbek_and_kazakh_cyrillic_use_the_bundled_latin_face() {
     for replacement in ["The quick brown fox jumps over the lazy dog қизил", "әже", "ўзбекча ғўза"] {
         for paragraph in [false, true] {
-            let mut doc = text_page("BT /F2 12 Tf 72 700 Td (ab) Tj ET");
+            let mut doc = bare_f2_page("BT /F2 12 Tf 72 700 Td (ab) Tj ET");
             let edit =
                 if paragraph { text::replace_block(&mut doc, 0, 0, replacement) } else { text::replace_line(&mut doc, 0, 0, replacement) }.unwrap();
             assert_eq!(edit.substituted.as_deref(), Some("Inter Type3"), "{replacement}: {edit:?}");
@@ -2398,7 +2398,7 @@ fn uzbek_and_kazakh_cyrillic_use_the_bundled_latin_face() {
             if paragraph {
                 assert_eq!(text::text_blocks(&reopened, 0).unwrap()[0].text, replacement);
                 for ch in ['a', 'b'].into_iter().filter(|ch| replacement.contains(*ch)) {
-                    assert!(lines.iter().any(|line| line.text.contains(ch) && line.base_font == "ABCDEF+Arial"), "{lines:?}");
+                    assert!(lines.iter().any(|line| line.text.contains(ch) && line.base_font == "Arial"), "{lines:?}");
                 }
             } else {
                 assert_eq!(lines[0].text, replacement);
@@ -3037,10 +3037,13 @@ fn mixed_font_runs_are_not_merged_into_one_source_style() {
 fn missing_glyphs_preserve_source_style_in_fallback() {
     let mut doc = descriptor_text_page();
     let result = text::replace_line(&mut doc, 0, 0, "Styled €").unwrap();
-    assert_eq!(result.substituted.as_deref(), Some("Helvetica-BoldOblique"));
+    // An unknown tagged subset takes an embedded company face of the source's weight.
+    assert_eq!(result.substituted.as_deref(), Some("Tahoma"));
     let bytes = page_content_bytes(&doc, 0);
     let content = String::from_utf8_lossy(&bytes);
-    assert!(content.contains("/PCEdHelveticaBoldOblique 12 Tf"), "{content}");
+    assert!(content.contains("/PCFull0 12 Tf") && !content.contains("/PCEd"), "{content}");
+    let lines = text::text_lines(&reopen(&doc), 0).unwrap();
+    assert!(lines.iter().any(|l| l.text == "Styled €" && l.bold), "{lines:?}");
 }
 
 #[test]
@@ -3490,12 +3493,12 @@ fn a_line_whose_operator_starts_the_next_stream_can_be_edited() {
 fn win_ansi_high_glyphs_use_helvetica_not_the_fallback_font() {
     // š ž Š Ž Œ Ÿ ƒ † ‰ (WinAnsi 0x80–0x9F) are standard-font glyphs (#347): no Type3 fallback.
     let text = "Šumava žaba œuvre Ÿ ƒ † ‰ €";
-    let mut doc = text_page("BT /F2 10 Tf 72 600 Td (ab) Tj ET");
+    let mut doc = bare_f2_page("BT /F2 10 Tf 72 600 Td (ab) Tj ET");
     let r = text::replace_line(&mut doc, 0, 0, text).unwrap();
     assert_eq!(r.substituted.as_deref(), Some("Helvetica"));
     let lines = text::text_lines(&reopen(&doc), 0).unwrap();
     assert_eq!((lines[0].text.as_str(), lines[0].base_font.as_str()), (text, "Helvetica"));
-    let mut doc = text_page("BT /F2 10 Tf 72 600 Td (ab) Tj ET");
+    let mut doc = bare_f2_page("BT /F2 10 Tf 72 600 Td (ab) Tj ET");
     let r = text::replace_block(&mut doc, 0, 0, text).unwrap();
     assert!(r.substituted.as_deref().is_none_or(|s| !s.contains("Type3")), "{:?}", r.substituted);
     let lines = text::text_lines(&reopen(&doc), 0).unwrap();
@@ -3509,7 +3512,7 @@ fn win_ansi_high_glyphs_use_helvetica_not_the_fallback_font() {
 /// word.
 #[test]
 fn only_the_words_a_subset_cannot_show_are_substituted() {
-    let mut doc = text_page("BT /F2 10 Tf 72 600 Td (ab) Tj ET");
+    let mut doc = bare_f2_page("BT /F2 10 Tf 72 600 Td (ab) Tj ET");
     let r = text::replace_line(&mut doc, 0, 0, "ab ba cab ba").unwrap();
     assert_eq!(r.substituted.as_deref(), Some("Helvetica"));
     let mut doc = reopen(&doc);
@@ -3541,7 +3544,7 @@ fn only_the_words_a_subset_cannot_show_are_substituted() {
 /// doesn't grow from one edit to the next.
 #[test]
 fn replacing_a_mixed_font_line_again_replaces_its_sequence() {
-    let mut doc = text_page("/Span BMC BT /F2 10 Tf 72 600 Td (ab) Tj ET EMC BT /F2 10 Tf 72 500 Td (ba) Tj ET");
+    let mut doc = bare_f2_page("/Span BMC BT /F2 10 Tf 72 600 Td (ab) Tj ET EMC BT /F2 10 Tf 72 500 Td (ba) Tj ET");
     let count = |content: &str, op: &str| content.split_whitespace().filter(|w| *w == op).count();
     let mut sizes = Vec::new();
     // Since #4514 a source-font run whose spaces the subset lacks is wrapped in a
@@ -3570,7 +3573,7 @@ fn replacing_a_mixed_font_line_again_replaces_its_sequence() {
     // A sequence holding marked content of its own goes whole, and what follows it keeps its
     // font and size unless the replacement sets the same again.
     for (after, font, size) in [("/F1 12 Tf", "F1", 12.0), ("/F2 12 Tf", "F2", 12.0), ("/F1 10 Tf", "F1", 10.0)] {
-        let mut doc = text_page(&format!(
+        let mut doc = bare_f2_page(&format!(
             "BT /F2 10 Tf 72 600 Td /PCEdLine BMC /F2 10 Tf /Span <<>> BDC (ab) Tj EMC /F1 10 Tf ( cab) Tj EMC {after} 0 -20 Td (ba) Tj ET"
         ));
         text::replace_line(&mut doc, 0, 0, "ab ab").unwrap();
@@ -3593,13 +3596,13 @@ fn replacing_a_mixed_font_line_again_replaces_its_sequence() {
 /// substituted as a whole instead, as a line with no word in the source font always was.
 #[test]
 fn a_leading_space_does_not_make_a_source_font_run() {
-    let mut doc = text_page("BT /F2 10 Tf 72 600 Td (ab) Tj ET");
+    let mut doc = bare_f2_page("BT /F2 10 Tf 72 600 Td (ab) Tj ET");
     text::replace_line(&mut doc, 0, 0, " cab").unwrap();
     let doc = reopen(&doc);
     let content = String::from_utf8_lossy(&page_content_bytes(&doc, 0)).into_owned();
     assert!(!content.contains("/PCEdLine") && !content.contains("() Tj"), "{content}");
     // With a word in the source font after it, the line is still written in both.
-    let mut doc = text_page("BT /F2 10 Tf 72 600 Td (ab) Tj ET");
+    let mut doc = bare_f2_page("BT /F2 10 Tf 72 600 Td (ab) Tj ET");
     text::replace_line(&mut doc, 0, 0, " ab cab").unwrap();
     let doc = reopen(&doc);
     let content = String::from_utf8_lossy(&page_content_bytes(&doc, 0)).into_owned();
@@ -3610,12 +3613,12 @@ fn a_leading_space_does_not_make_a_source_font_run() {
     // the first word, two between words as two.
     let flat = |doc: &Document| String::from_utf8_lossy(&page_content_bytes(doc, 0)).split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(flat(&doc).contains("/F2 10 Tf /Span <</ActualText ( ab)>> BDC [-330] TJ (ab) Tj EMC"), "{}", flat(&doc));
-    let mut doc = text_page("BT /F2 10 Tf 72 600 Td (ab) Tj ET");
+    let mut doc = bare_f2_page("BT /F2 10 Tf 72 600 Td (ab) Tj ET");
     text::replace_line(&mut doc, 0, 0, "ab  ba cab").unwrap();
     let doc = reopen(&doc);
     assert!(flat(&doc).contains("(ab) Tj [-330] TJ [-330] TJ (ba) Tj"), "{}", flat(&doc));
     // Before a substitute word, the leading spaces are the substitute's to show, all of them.
-    let mut doc = text_page("BT /F2 10 Tf 72 600 Td (ab) Tj ET");
+    let mut doc = bare_f2_page("BT /F2 10 Tf 72 600 Td (ab) Tj ET");
     text::replace_line(&mut doc, 0, 0, "  cab ab").unwrap();
     let doc = reopen(&doc);
     let content = String::from_utf8_lossy(&page_content_bytes(&doc, 0)).into_owned();
@@ -3646,7 +3649,7 @@ fn replacing_one_row_of_a_sequence_keeps_the_other_rows() {
 fn a_row_replaced_inside_a_shared_sequence_starts_in_its_own_font() {
     // A real two-font line, starting with the substitute run, then a second row put inside its
     // sequence, as a paragraph rewrite that keeps the delimiters can leave it.
-    let mut doc = text_page("BT /F2 10 Tf 72 600 Td (ab) Tj ET");
+    let mut doc = bare_f2_page("BT /F2 10 Tf 72 600 Td (ab) Tj ET");
     text::replace_line(&mut doc, 0, 0, "  cab ab").unwrap();
     let doc = reopen(&doc);
     let content = String::from_utf8_lossy(&page_content_bytes(&doc, 0)).into_owned();
@@ -3686,7 +3689,7 @@ fn replacing_the_only_row_of_a_sequence_keeps_its_position() {
 
 #[test]
 fn missing_glyphs_substitute_helvetica_and_impossible_text_is_refused() {
-    let mut doc = text_page("BT /F2 10 Tf 72 600 Td (ab) Tj ET");
+    let mut doc = bare_f2_page("BT /F2 10 Tf 72 600 Td (ab) Tj ET");
     // "c" has no glyph in the subset: Helvetica takes over for this line.
     let r = text::replace_line(&mut doc, 0, 0, "abc").unwrap();
     assert_eq!(r.substituted.as_deref(), Some("Helvetica"));
@@ -3694,7 +3697,7 @@ fn missing_glyphs_substitute_helvetica_and_impossible_text_is_refused() {
     let lines = text::text_lines(&doc2, 0).unwrap();
     assert_eq!((lines[0].text.as_str(), lines[0].base_font.as_str()), ("abc", "Helvetica"));
     // Neither the standard font nor the craft-fonts Japanese faces have this emoji.
-    let mut doc = text_page("BT /F1 12 Tf 72 700 Td (Hello) Tj ET");
+    let mut doc = bare_f2_page("BT /F1 12 Tf 72 700 Td (Hello) Tj ET");
     assert!(text::replace_line(&mut doc, 0, 0, "\u{1f4a9}").is_err());
     assert!(text::replace_line(&mut doc, 0, 5, "x").is_err(), "no such line");
 }
@@ -3721,20 +3724,23 @@ fn a_bold_stand_in_font_leaves_an_earlier_regular_one_alone() {
     ]);
     let block = |doc: &Document, text: &str| text::text_blocks(doc, 0).unwrap().iter().position(|b| b.text == text).unwrap();
     let acao = block(&doc, "ACAO");
-    assert_eq!(text::replace_block(&mut doc, 0, acao, "AÇÃO").unwrap().substituted.as_deref(), Some("Times-Roman"));
+    // A tagged serif subset takes the embedded company serif, at the paragraph's own weight.
+    assert_eq!(text::replace_block(&mut doc, 0, acao, "AÇÃO").unwrap().substituted.as_deref(), Some("Times New Roman"));
     let first = text::text_lines(&doc, 0).unwrap().into_iter().find(|l| l.text == "AÇÃO").unwrap();
 
     let tensao = block(&doc, "TENSAO");
     let layout = text::text_edit_layout(&doc, 0, tensao, "TENSÃO", &text::BlockStyle::default()).unwrap();
     let draft = layout.draft_rect.unwrap();
     assert!(draft[3] < first.rect[1] || draft[1] > first.rect[3], "the frame {draft:?} reaches the regular paragraph at {:?}", first.rect);
-    assert_eq!(text::replace_block(&mut doc, 0, tensao, "TENSÃO").unwrap().substituted.as_deref(), Some("Times-Bold"));
+    assert_eq!(text::replace_block(&mut doc, 0, tensao, "TENSÃO").unwrap().substituted.as_deref(), Some("Times New Roman"));
 
     let doc = reopen(&doc);
     let lines = text::text_lines(&doc, 0).unwrap();
-    let font_of = |text: &str| lines.iter().find(|l| l.text == text).map(|l| l.base_font.clone());
-    assert_eq!(font_of("AÇÃO").as_deref(), Some("Times-Roman"), "{lines:?}");
-    assert_eq!(font_of("TENSÃO").as_deref(), Some("Times-Bold"), "{lines:?}");
+    let face_of = |text: &str| lines.iter().find(|l| l.text == text).map(|l| (l.font.clone(), l.bold));
+    let (regular, bold) = (face_of("AÇÃO").unwrap(), face_of("TENSÃO").unwrap());
+    assert!(regular.0.starts_with("PCFull") && bold.0.starts_with("PCFull"), "{lines:?}");
+    assert_ne!(regular.0, bold.0, "each weight has its own resource: {lines:?}");
+    assert_eq!((regular.1, bold.1), (false, true), "{lines:?}");
 }
 
 /// #2517: one blank line at ordinary leading (2 × 1.2 × the font size) is a paragraph break.
@@ -4440,6 +4446,17 @@ fn a_wrapped_list_item_keeps_its_continuation_and_the_items_after_it() {
         ["• First item of the list that wraps onto a second row, edited.", "• Second item, one row.", "• Third item, one row."],
         "the items after the edited one are still on the page"
     );
+}
+
+/// [`text_page`] with `F2` named by the bare `Arial`, no subset tag: a standard-14 name the viewer
+/// supplies. Tests of the standard-14 stand-in (Helvetica per word, `/PCEdLine`, the bundled Type 3
+/// faces) use it, since a tagged subset (`ABCDEF+Arial`) now takes the embedded company face.
+fn bare_f2_page(content: &str) -> Document {
+    let mut doc = text_page(content);
+    let mut font = doc.dict(&Object::Ref(pdfcraft_cos::ObjRef::new(6, 0))).unwrap();
+    font.set(b"BaseFont".to_vec(), Object::name("Arial"));
+    doc.set(pdfcraft_cos::ObjRef::new(6, 0), Object::Dict(font));
+    doc
 }
 
 fn page_content_bytes(doc: &Document, page: usize) -> Vec<u8> {
@@ -12655,7 +12672,7 @@ fn variation_public_selector_does_not_shift_centered_text_with_character_spacing
     // Exercise both retained source runs and a wholly substituted subset.
     for resource in ["F1", "F2"] {
         for spacing in [0.0, 2.0] {
-            let mut plain = text_page(&format!("BT /{resource} 12 Tf 72 700 Td (ab) Tj ET"));
+            let mut plain = bare_f2_page(&format!("BT /{resource} 12 Tf 72 700 Td (ab) Tj ET"));
             let mut selected = plain.clone();
             let style = text::BlockStyle { width: Some(100.0), align: Some(added::Align::Center), char_spacing: Some(spacing), ..Default::default() };
             text::rewrite_block(&mut plain, 0, 0, Some("1қ"), &style).unwrap();
@@ -15640,4 +15657,146 @@ fn unknown_narrow_subset_auto_calibrates_horizontal_scale() {
         "expected Tz < 90.0 for substituted narrow subset, got {tz_values:?}\nlines_before: {lines_before:?}\ncontent:\n{}",
         String::from_utf8_lossy(&content)
     );
+}
+
+#[test]
+fn bug_repro_digit_4_in_subset_cid_or_arial_splits_into_helvetica() {
+    // Simulates a CID/TrueType subset font (e.g. ABCDEF+Arial) that only used digits 1,2,3 (no '4').
+    let mut doc = text_page("BT /F1 12 Tf 72 700 Td (123) Tj ET");
+    let mut enc = Dict::new();
+    enc.set(b"Type".to_vec(), Object::name("Encoding"));
+    enc.set(b"Differences".to_vec(), Object::Array(vec![Object::Int(49), Object::name("one"), Object::name("two"), Object::name("three")]));
+    let mut font = Dict::new();
+    font.set(b"Type".to_vec(), Object::name("Font"));
+    font.set(b"Subtype".to_vec(), Object::name("TrueType"));
+    font.set(b"BaseFont".to_vec(), Object::name("ABCDEF+Arial"));
+    font.set(b"Encoding".to_vec(), Object::Dict(enc));
+    font.set(b"FirstChar".to_vec(), Object::Int(49));
+    font.set(b"LastChar".to_vec(), Object::Int(51));
+    font.set(b"Widths".to_vec(), Object::Array(vec![Object::Int(556); 3]));
+    doc.set(pdfcraft_cos::ObjRef::new(5, 0), Object::Dict(font));
+
+    text::rewrite_block(&mut doc, 0, 0, Some("1234"), &BlockStyle::default()).unwrap();
+
+    let content = page_content_bytes(&doc, 0);
+    let ops = pdfcraft_content::parse(&content).ops;
+    // Fonts that actually show text: the original's emptied `BT /F1 Tf ... ET` draws nothing.
+    let tf_names = showing_fonts(&ops);
+    assert!(
+        !tf_names.iter().any(|n| n.starts_with("PCEd")),
+        "BUG N1: digit '4' fell back to unembedded Type1 ({tf_names:?})\ncontent:\n{}",
+        String::from_utf8_lossy(&content)
+    );
+    assert_eq!(
+        tf_names.iter().collect::<std::collections::HashSet<_>>().len(),
+        1,
+        "BUG N1: single number '1234' was split across multiple fonts ({tf_names:?})\ncontent:\n{}",
+        String::from_utf8_lossy(&content)
+    );
+}
+
+#[test]
+fn bug_repro_digit_4_in_calibri_subset_splits_run_and_skips_tz_calibration() {
+    // Simulates a narrow/scaled ABCDEF+Calibri subset with glyphs 1,2,3 (width 350) and missing '4'.
+    let mut doc = text_page("BT /F1 12 Tf 72 700 Td (123) Tj ET");
+    let mut enc = Dict::new();
+    enc.set(b"Type".to_vec(), Object::name("Encoding"));
+    enc.set(b"Differences".to_vec(), Object::Array(vec![Object::Int(49), Object::name("one"), Object::name("two"), Object::name("three")]));
+    let mut font = Dict::new();
+    font.set(b"Type".to_vec(), Object::name("Font"));
+    font.set(b"Subtype".to_vec(), Object::name("TrueType"));
+    font.set(b"BaseFont".to_vec(), Object::name("ABCDEF+Calibri"));
+    font.set(b"Encoding".to_vec(), Object::Dict(enc));
+    font.set(b"FirstChar".to_vec(), Object::Int(49));
+    font.set(b"LastChar".to_vec(), Object::Int(51));
+    font.set(b"Widths".to_vec(), Object::Array(vec![Object::Int(350); 3]));
+    doc.set(pdfcraft_cos::ObjRef::new(5, 0), Object::Dict(font));
+
+    text::rewrite_block(&mut doc, 0, 0, Some("123\n4"), &BlockStyle::default()).unwrap();
+
+    let content = page_content_bytes(&doc, 0);
+    let ops = pdfcraft_content::parse(&content).ops;
+    let tz_values: Vec<f64> = ops.iter().filter(|op| op.op == b"Tz").filter_map(|op| op.num(0)).collect();
+    assert!(
+        tz_values.iter().any(|&v| v < 90.0),
+        "BUG N2: sub_cal_of missed 'PCFull*' prefix so '4' got no Tz calibration ({tz_values:?})\ncontent:\n{}",
+        String::from_utf8_lossy(&content)
+    );
+}
+
+#[test]
+fn bug_repro_rotated_cad_number_with_missing_digit_4_uses_helvetica() {
+    // Simulates 90-deg rotated CAD dimension number missing digit '4'.
+    let mut doc = text_page("BT /F1 10 Tf 0 1 -1 0 200 300 Tm (123) Tj ET");
+    let mut enc = Dict::new();
+    enc.set(b"Type".to_vec(), Object::name("Encoding"));
+    enc.set(b"Differences".to_vec(), Object::Array(vec![Object::Int(49), Object::name("one"), Object::name("two"), Object::name("three")]));
+    let mut font = Dict::new();
+    font.set(b"Type".to_vec(), Object::name("Font"));
+    font.set(b"Subtype".to_vec(), Object::name("Type1"));
+    font.set(b"BaseFont".to_vec(), Object::name("ABCDEF+RomansCAD"));
+    font.set(b"Encoding".to_vec(), Object::Dict(enc));
+    font.set(b"FirstChar".to_vec(), Object::Int(49));
+    font.set(b"LastChar".to_vec(), Object::Int(51));
+    font.set(b"Widths".to_vec(), Object::Array(vec![Object::Int(400); 3]));
+    doc.set(pdfcraft_cos::ObjRef::new(5, 0), Object::Dict(font));
+
+    text::rewrite_block(&mut doc, 0, 0, Some("1234"), &BlockStyle::default()).unwrap();
+
+    let content = page_content_bytes(&doc, 0);
+    let ops = pdfcraft_content::parse(&content).ops;
+    // Fonts that actually show text: the original's emptied `BT /F1 Tf ... ET` draws nothing.
+    let tf_names = showing_fonts(&ops);
+    assert!(!tf_names.iter().any(|n| n.starts_with("PCEd")), "BUG N3: rotated CAD number used unembedded PCEdHelvetica ({tf_names:?})");
+}
+
+#[test]
+fn bug_repro_bold_number_edit_loses_bold_face_and_stemv() {
+    // Simulates a Bold font (via FontWeight 700, without '-Bold' in BaseFont) missing digit '4'.
+    let mut doc = text_page("BT /F1 12 Tf 72 700 Td (123) Tj ET");
+    let mut desc = Dict::new();
+    desc.set(b"Type".to_vec(), Object::name("FontDescriptor"));
+    desc.set(b"FontName".to_vec(), Object::name("ABCDEF+Calibri"));
+    desc.set(b"FontWeight".to_vec(), Object::Int(700));
+    desc.set(b"Flags".to_vec(), Object::Int(32));
+    let desc_ref = doc.add(Object::Dict(desc));
+    let mut enc = Dict::new();
+    enc.set(b"Type".to_vec(), Object::name("Encoding"));
+    enc.set(b"Differences".to_vec(), Object::Array(vec![Object::Int(49), Object::name("one"), Object::name("two"), Object::name("three")]));
+    let mut font = Dict::new();
+    font.set(b"Type".to_vec(), Object::name("Font"));
+    font.set(b"Subtype".to_vec(), Object::name("TrueType"));
+    font.set(b"BaseFont".to_vec(), Object::name("ABCDEF+Calibri"));
+    font.set(b"FontDescriptor".to_vec(), Object::Ref(desc_ref));
+    font.set(b"Encoding".to_vec(), Object::Dict(enc));
+    font.set(b"FirstChar".to_vec(), Object::Int(49));
+    font.set(b"LastChar".to_vec(), Object::Int(51));
+    font.set(b"Widths".to_vec(), Object::Array(vec![Object::Int(507); 3]));
+    doc.set(pdfcraft_cos::ObjRef::new(5, 0), Object::Dict(font));
+
+    text::rewrite_block(&mut doc, 0, 0, Some("1234"), &BlockStyle::default()).unwrap();
+
+    let pages = pdfcraft_model::pages(&doc);
+    let res = doc.dict(pages[0].dict.get(b"Resources").unwrap()).unwrap();
+    let fonts = doc.dict(res.get(b"Font").unwrap()).unwrap();
+    let pcfull = fonts.iter().find(|(k, _)| k.starts_with(b"PCFull")).map(|(_, v)| doc.dict(v).unwrap()).expect("expected embedded PCFull* font");
+    let desc_arr = doc.resolve(pcfull.get(b"DescendantFonts").unwrap()).as_array().unwrap().clone();
+    let cid = doc.dict(&desc_arr[0]).unwrap();
+    let fd = doc.dict(cid.get(b"FontDescriptor").unwrap()).unwrap();
+    let stem_v = fd.get(b"StemV").and_then(|o| doc.resolve(o).as_f64()).unwrap_or(0.0);
+    assert!(stem_v >= 120.0, "BUG N4: embedded bold font has StemV={stem_v} (< 120)");
+}
+
+/// The font in effect at each text-showing operator, in order.
+fn showing_fonts(ops: &[pdfcraft_content::Op]) -> Vec<String> {
+    let mut current = String::new();
+    let mut out = Vec::new();
+    for op in ops {
+        match op.op.as_slice() {
+            b"Tf" => current = op.name(0).map(|n| String::from_utf8_lossy(n).into_owned()).unwrap_or_default(),
+            b"Tj" | b"TJ" | b"'" | b"\"" => out.push(current.clone()),
+            _ => {}
+        }
+    }
+    out
 }

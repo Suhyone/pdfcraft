@@ -1,8 +1,8 @@
 use super::blocks::{BlockStyle, TextBlock, paragraph_separator, row_break, wrap};
 use super::fallback::{
-    Encoder, MAX_TYPE3_GLYPHS, Type3Fallback, Type3Run, drop_unused_fallback_fonts, is_variation_selector, needs_type3, no_japanese_font,
-    source_character_advance, source_encodes, source_fallback_runs, source_family, source_program_completes, source_runs, source_show, source_space,
-    source_width, type3_encode, type3_font,
+    Encoder, MAX_TYPE3_GLYPHS, Type3Fallback, Type3Run, company_family_like, drop_unused_fallback_fonts, is_variation_selector, needs_type3,
+    no_japanese_font, source_character_advance, source_encodes, source_fallback_runs, source_family, source_program_completes, source_runs,
+    source_show, source_space, source_width, type3_encode, type3_font,
 };
 use super::interp::{Carry, Origin, TextState, interpret};
 use super::lines::{
@@ -85,7 +85,27 @@ pub(crate) fn replace_line_with_limit(doc: &mut Document, page: usize, line: usi
         )?),
         None => {
             let fallback_shown = crate::bidi::to_visual(&text);
-            if needs_type3(&text) {
+            // The whole line in one embedded company face, when one shows it: no word (or
+            // number) is split between the subset and an unembedded Type 1 stand-in.
+            let stand_in = if !needs_type3(&text) && !visual_indic && fallback_shown == text {
+                company_stand_in(doc, &mut fonts_res, &target.base_font, target.bold, target.italic, &text)?
+            } else {
+                None
+            };
+            if let Some((name, metrics, family)) = stand_in {
+                let size = font_size_before(&ops, first).unwrap_or(target.size);
+                replacement.push(Op::new("Tf", vec![Object::name(&name), pdfcraft_content::num(size)]));
+                replacement.extend(source_show(
+                    &metrics,
+                    &text,
+                    size,
+                    source_space(doc, &fonts_res, &metrics),
+                    target.origin.state.char_spacing,
+                    target.origin.state.word_spacing,
+                )?);
+                replacement.push(Op::new("Tf", vec![Object::name(&target.font), pdfcraft_content::num(size)]));
+                substituted = Some(family.to_owned());
+            } else if needs_type3(&text) {
                 let fallback = type3_font(doc, &mut fonts_res, &text, source_family(&target.base_font), target.bold, max_glyphs)?;
                 let runs = type3_encode(&fallback, &fallback_shown)
                     .ok_or_else(|| EditError::Invalid(format!("\"{text}\" can't be shown by the {} fallback", fallback.family)))?;
@@ -356,12 +376,15 @@ fn choose_rewrite_path(
         return Err(EditError::Invalid("formatting part of turned text, or choosing a document font for it, isn't supported yet".into()));
     }
     let visual_indic = members.iter().any(|line| line.visual_order);
-    let has_matching_face = !pdfcraft_fonts::embedding::matching_faces(&block.base_font).is_empty();
-    let has_special_text = text.is_some_and(|draft| {
-        draft.contains(row_break)
-            || pdfcraft_fonts::source_shaping::required(draft)
-            || has_matching_face
-    });
+    // A full face of the source family that can show the whole draft: the styled path then sets
+    // what the subset lacks in it. One that can't (a variation selector, another script) leaves
+    // the draft to the single-style path's fallbacks.
+    let draft = text.unwrap_or(&block.text);
+    let has_matching_face = pdfcraft_fonts::embedding::matching_faces_for_style(&block.base_font, block.bold, block.italic)
+        .into_iter()
+        .any(|face| pdfcraft_fonts::embedding::covers_with_outlines(face.bytes, draft));
+    let has_special_text =
+        text.is_some_and(|draft| draft.contains(row_break) || pdfcraft_fonts::source_shaping::required(draft) || has_matching_face);
     let has_multiple_runs = block.rows.iter().any(|row| row.len() > 1)
         || members.iter().any(|line| line.font != first.font || line.size != first.size || line.color != first.color);
     let source_requires_styled_path =
@@ -1012,6 +1035,30 @@ pub(crate) fn rewrite_block_from(
     let emit = &last.origin;
     let (font_name, ParaStyle { state: o_state, size, old_size, k }) = paragraph_style(o, style, b.phrase_size())?;
     let source = source_font(doc, &fonts_res, &font_name, first, &flat, style);
+    // A source that can't show the text (a subset missing a digit, a CAD face): the whole
+    // paragraph goes into one embedded company TrueType face rather than an unembedded Type 1
+    // stand-in. Turned text takes this path too. Text that needs shaping or reordering keeps its
+    // own paths.
+    let stand_in = if !source.reuse
+        && style.family.is_none()
+        && style.bold.is_none()
+        && !needs_type3(&flat)
+        && !first.visual_order
+        && !source.metrics.as_ref().is_some_and(|m| m.visual_order)
+        && !flat.chars().any(crate::bidi::is_hebrew)
+    {
+        company_stand_in(doc, &mut fonts_res, &b.base_font, b.bold, b.italic, &flat)?
+    } else {
+        None
+    };
+    let stand_in_family = stand_in.as_ref().map(|(_, _, family)| (*family).to_owned());
+    let (font_name, source) = match stand_in {
+        Some((name, metrics, _)) => {
+            let space = source_space(doc, &fonts_res, &metrics);
+            (name, SourceFont { metrics: Some(metrics), reuse: true, space })
+        }
+        None => (font_name, source),
+    };
     let reuse = source.reuse;
     // Preserve every drawable source glyph; cache missing-glyph lookups as well.
     let visual_indic = source.metrics.as_ref().is_some_and(|m| m.visual_order) || first.visual_order;
@@ -1166,7 +1213,7 @@ pub(crate) fn rewrite_block_from(
         (insert, keep)
     });
     let contents = rewritten_contents(doc, &streams, new_data)?;
-    let new_font = !reuse;
+    let new_font = !reuse || stand_in_family.is_some();
     if new_font {
         res.set(b"Font".to_vec(), Object::Dict(fonts_res));
     }
@@ -1178,7 +1225,34 @@ pub(crate) fn rewrite_block_from(
         }
     })?;
     crate::draw_on_top(doc, &p, emit.ctm, &on_top)?;
-    Ok(LineEdit { substituted: font.substituted })
+    Ok(LineEdit { substituted: font.substituted.or(stand_in_family) })
+}
+
+/// A full company (or registered) face to show `text` in place of a source font that can't: the
+/// source's own family at its weight first, else the company fallback for that kind of text.
+/// Embedded as TrueType, so it keeps its hinting and never mixes with an unembedded Type 1
+/// stand-in. None for a bare standard-14 name, which keeps its standard-14 stand-in.
+fn company_stand_in(
+    doc: &mut Document,
+    fonts: &mut Dict,
+    base_font: &str,
+    bold: bool,
+    italic: bool,
+    text: &str,
+) -> Result<Option<(String, Metrics, &'static str)>, EditError> {
+    use pdfcraft_fonts::embedding;
+    if embedding::is_bare_standard14(base_font) {
+        return Ok(None);
+    }
+    let face = embedding::matching_faces_for_style(base_font, bold, italic)
+        .into_iter()
+        .find(|f| embedding::covers_with_outlines(f.bytes, text))
+        .or_else(|| embedding::fallback_company_font_preferring(base_font, bold, text, company_family_like(base_font)));
+    let Some(face) = face else { return Ok(None) };
+    let name = embedding::embed(doc, fonts, face.bytes, face.family).map_err(EditError::Invalid)?;
+    let dict =
+        fonts.get(name.as_bytes()).and_then(|r| doc.dict(r)).ok_or_else(|| EditError::Invalid("the company font could not be loaded".into()))?;
+    Ok(Some((name, Metrics::from_dict(doc, &dict), face.family)))
 }
 
 /// The cover (when [`BlockStyle::cover`] asks for one) and visible rendering that start a

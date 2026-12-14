@@ -220,6 +220,16 @@ pub(crate) fn source_family(base_font: &str) -> crate::added::Family {
     }
 }
 
+/// The company family nearest the look of `base_font`: Times New Roman for a serif source,
+/// Courier New for a monospaced one, as the standard-14 stand-in would pick Times or Courier.
+pub(crate) fn company_family_like(base_font: &str) -> Option<&'static str> {
+    match source_family(base_font) {
+        crate::added::Family::Times => Some("Times New Roman"),
+        crate::added::Family::Courier => Some("Courier New"),
+        crate::added::Family::Helvetica => None,
+    }
+}
+
 pub(crate) const MAX_TYPE3_GLYPHS: usize = 240;
 
 /// The generated fonts for one replacement: one per run of at most `max_glyphs` unique characters,

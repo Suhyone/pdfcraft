@@ -348,8 +348,12 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
             (!mixed || !(invisible(prev) || invisible(first)))
                 && (mixed || same_style(prev, first))
                 && same_plane(prev, first)
-                // The rewrite sets every row in the first one's horizontal scale.
-                && (prev.origin.state.scale - first.origin.state.scale).abs() < 1e-6
+                // The rewrite sets every row in the first one's horizontal scale. A row that opens
+                // in an edit's embedded stand-in face (`PCFull<n>`) carries the `Tz` calibrated to
+                // the source run it replaced, so its scale is not the paragraph's.
+                && ((prev.origin.state.scale - first.origin.state.scale).abs() < 1e-6
+                    || prev.font.starts_with("PCFull")
+                    || first.font.starts_with("PCFull"))
                 && aligned
                 && first.size.min(prev.size) >= first.size.max(prev.size) * 0.4
                 && gap > first.size.min(prev.size) * 0.8

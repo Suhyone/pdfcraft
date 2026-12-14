@@ -18,8 +18,10 @@ pub fn face_key(name: &str) -> String {
 
 pub fn canonical_company_family(name: &str) -> Option<&'static str> {
     let key = face_key(name);
-    // WHY: keep bare Standard-14 and legacy-Thai names excluded so existing tests and paths stay intact.
-    if matches!(key.as_str(), "arial" | "helvetica" | "times" | "courier" | "thsarabunpsk" | "garamond") {
+    // WHY: a bare, unprefixed `Arial`/`Helvetica`/... names a standard-14 font the viewer supplies,
+    // so it keeps the standard-14 path. A subset tag (`ABCDEF+Arial`) means the document embedded
+    // that face, so the full company face of the same family is the seamless replacement.
+    if !name.contains('+') && matches!(key.as_str(), "arial" | "helvetica" | "times" | "courier" | "thsarabunpsk" | "garamond") {
         return None;
     }
     if key.starts_with("arialnarrow") || key == "arialn" || key.starts_with("arialnbold") || key.starts_with("arialnitalic") {
@@ -43,40 +45,93 @@ pub fn canonical_company_family(name: &str) -> Option<&'static str> {
     }
 }
 
+/// Whether `name` is a bare standard-14 name (`Helvetica`, `Arial`, `TimesNewRoman`, ...) with no
+/// subset tag: the viewer supplies that face, so edits keep the standard-14 stand-in for it.
+pub fn is_bare_standard14(name: &str) -> bool {
+    !name.contains('+') && matches!(crate::Std14::recognise(name), Some((_, crate::Std14Match::Alias)))
+}
+
 /// Full, approved faces of the source family. This never silently selects another family.
+/// The weight and slant come from the name (`-Bold`, `,Italic`); see [`matching_faces_for_style`].
 pub fn matching_faces(name: &str) -> Vec<&'static crate::CraftFont> {
     let key = face_key(name);
-    let mut faces: Vec<&'static crate::CraftFont> =
-        crate::CRAFT_FONTS.iter().filter(|f| face_key(f.family) == key || face_key(&f.name()) == key).collect();
-    if let Some(family) = canonical_company_family(name) {
-        let style = if key.contains("bold") { "Bold" } else { "Regular" };
-        for f in crate::COMPANY_FONTS.iter().filter(|f| f.family == family && f.style == style) {
-            if !faces.iter().any(|e| std::ptr::eq(*e, f)) {
-                faces.push(f);
-            }
-        }
-        for f in crate::COMPANY_FONTS.iter().filter(|f| f.family == family) {
-            if !faces.iter().any(|e| std::ptr::eq(*e, f)) {
-                faces.push(f);
-            }
-        }
-    }
-    for f in crate::extra_fonts() {
-        if (face_key(f.family) == key || face_key(&f.name()) == key) && !faces.iter().any(|e| std::ptr::eq(*e, f)) {
+    matching_faces_for_style(name, key.contains("bold"), key.contains("italic") || key.contains("oblique"))
+}
+
+/// [`matching_faces`] for text whose weight and slant are known from elsewhere (a descriptor's
+/// `FontWeight`/`ForceBold`): faces of exactly that style come first, then the same weight, then
+/// the rest of the family. The name's own `Bold`/`Italic` still counts.
+pub fn matching_faces_for_style(name: &str, bold: bool, italic: bool) -> Vec<&'static crate::CraftFont> {
+    let key = face_key(name);
+    let bold = bold || key.contains("bold");
+    let italic = italic || key.contains("italic") || key.contains("oblique");
+    let mut faces: Vec<&'static crate::CraftFont> = Vec::new();
+    let mut push = |f: &'static crate::CraftFont| {
+        if !faces.iter().any(|e| std::ptr::eq(*e, f)) {
             faces.push(f);
+        }
+    };
+    let craft: Vec<&'static crate::CraftFont> =
+        crate::CRAFT_FONTS.iter().filter(|f| face_key(f.family) == key || face_key(&f.name()) == key).collect();
+    let company: Vec<&'static crate::CraftFont> =
+        canonical_company_family(name).map(|family| crate::COMPANY_FONTS.iter().filter(|f| f.family == family).collect()).unwrap_or_default();
+    let extra: Vec<&'static crate::CraftFont> =
+        crate::extra_fonts().into_iter().filter(|f| face_key(f.family) == key || face_key(&f.name()) == key).collect();
+    // An exact name match (`ABCDEF+Calibri-Bold` against the "Calibri Bold" face) stays first.
+    for f in craft.iter().copied() {
+        push(f);
+    }
+    for want in [Some((bold, italic)), Some((bold, false)), None] {
+        for f in company.iter().chain(extra.iter()).copied() {
+            if want.is_none_or(|w| face_style(f) == w) {
+                push(f);
+            }
         }
     }
     faces
 }
 
+/// A face's style as (bold, italic).
+fn face_style(f: &crate::CraftFont) -> (bool, bool) {
+    let style = f.style.to_ascii_lowercase();
+    (style.contains("bold") || style.contains("semibold") || style.contains("black"), style.contains("italic") || style.contains("oblique"))
+}
+
 pub fn register_extra_font(bytes: Vec<u8>) -> Result<&'static crate::CraftFont, String> {
     validate(&bytes)?;
     let (family, ps) = names(&bytes)?;
-    let style = if ps.to_ascii_lowercase().contains("bold") { "Bold" } else { "Regular" };
+    let (bold, italic) = program_style(&bytes, &ps);
+    let style = match (bold, italic) {
+        (true, true) => "Bold Italic",
+        (true, false) => "Bold",
+        (false, true) => "Italic",
+        (false, false) => "Regular",
+    };
     crate::register_extra_font_raw(family, style.to_owned(), bytes)
 }
 
+/// Weight and slant from the program: OS/2 `usWeightClass` (600 and up is bold) and `fsSelection`,
+/// else the PostScript name.
+fn program_style(bytes: &[u8], postscript: &str) -> (bool, bool) {
+    let ps = postscript.to_ascii_lowercase();
+    let by_name = (ps.contains("bold") || ps.contains("black"), ps.contains("italic") || ps.contains("oblique"));
+    let Ok(os2) = FontRef::new(bytes).and_then(|f| f.os2()) else { return by_name };
+    let selection = os2.fs_selection();
+    (
+        by_name.0 || os2.us_weight_class() >= 600 || selection.contains(skrifa::raw::tables::os2::SelectionFlags::BOLD),
+        by_name.1 || selection.contains(skrifa::raw::tables::os2::SelectionFlags::ITALIC),
+    )
+}
+
+/// A company face for text the source font can't show: the source's own company family first,
+/// then `prefer` (the company family nearest the source's look, such as "Times New Roman" for a
+/// serif source), then the general candidates for the text's script.
 pub fn fallback_company_font(base_font: &str, bold: bool, text: &str) -> Option<&'static crate::CraftFont> {
+    fallback_company_font_preferring(base_font, bold, text, None)
+}
+
+/// [`fallback_company_font`] with a preferred company family.
+pub fn fallback_company_font_preferring(base_font: &str, bold: bool, text: &str, prefer: Option<&str>) -> Option<&'static crate::CraftFont> {
     if let Some(family) = canonical_company_family(base_font)
         && let Some(face) = [bold, !bold].into_iter().filter_map(|b| crate::company_font(family, b)).find(|f| covers_with_outlines(f.bytes, text))
     {
@@ -87,9 +142,10 @@ pub fn fallback_company_font(base_font: &str, bold: bool, text: &str) -> Option<
     } else {
         &["Tahoma", "Arial", "Calibri", "Times New Roman", "Courier New"]
     };
-    candidates
-        .iter()
-        .flat_map(|&family| [bold, !bold].into_iter().filter_map(move |b| crate::company_font(family, b)))
+    prefer
+        .into_iter()
+        .chain(candidates.iter().copied())
+        .flat_map(|family| [bold, !bold].into_iter().filter_map(move |b| crate::company_font(family, b)))
         .find(|f| covers_with_outlines(f.bytes, text))
 }
 
@@ -257,12 +313,14 @@ pub fn embed_mapping(
     descriptor.set(b"Type".to_vec(), Object::name("FontDescriptor"));
     descriptor.set(b"FontName".to_vec(), Object::name(&name));
     descriptor.set(b"FontFamily".to_vec(), Object::String(PdfString::literal(family.as_bytes().to_vec())));
-    descriptor.set(b"Flags".to_vec(), Object::Int(4));
+    let (flags, stem_v, weight) = descriptor_style(&font, f64::from(m.italic_angle));
+    descriptor.set(b"Flags".to_vec(), Object::Int(flags));
+    descriptor.set(b"FontWeight".to_vec(), Object::Int(weight));
     descriptor.set(b"ItalicAngle".to_vec(), Object::Real(f64::from(m.italic_angle)));
     descriptor.set(b"Ascent".to_vec(), Object::Real(f64::from(m.ascent) * scale));
     descriptor.set(b"Descent".to_vec(), Object::Real(f64::from(m.descent) * scale));
     descriptor.set(b"CapHeight".to_vec(), Object::Real(f64::from(m.cap_height.unwrap_or(m.ascent)) * scale));
-    descriptor.set(b"StemV".to_vec(), Object::Int(80));
+    descriptor.set(b"StemV".to_vec(), Object::Int(stem_v));
     let bounds = m.bounds.ok_or("font has no outline bounds")?;
     descriptor.set(
         b"FontBBox".to_vec(),
@@ -316,6 +374,21 @@ pub fn embed_mapping(
     let resource = format!("PCFull{index}");
     fonts.set(resource.as_bytes().to_vec(), Object::Ref(doc.add(Object::Dict(top))));
     Ok(resource)
+}
+
+/// The descriptor's `/Flags` and `/StemV` from the program, so viewers hint the face at its real
+/// weight: Nonsymbolic (32) with FixedPitch (1) and Italic (64) as the program says, and a stem
+/// that grows with OS/2 `usWeightClass` (80 at Regular, 140 at Bold), plus that weight as
+/// `/FontWeight`, which is how a reader tells the bold face of a family from its regular one.
+fn descriptor_style(font: &FontRef, italic_angle: f64) -> (i64, i64, i64) {
+    let os2 = font.os2().ok();
+    let weight = os2.as_ref().map_or(400, |t| t.us_weight_class());
+    let italic =
+        italic_angle.abs() > 0.01 || os2.as_ref().is_some_and(|t| t.fs_selection().contains(skrifa::raw::tables::os2::SelectionFlags::ITALIC));
+    let fixed = font.post().is_ok_and(|p| p.is_fixed_pitch() != 0);
+    let flags = 32 | if fixed { 1 } else { 0 } | if italic { 64 } else { 0 };
+    let stem_v = if weight >= 600 { 140 } else { 80 };
+    (flags, stem_v, i64::from(weight.clamp(100, 900)))
 }
 
 /// Whether the stream `object` refers to decodes to `expected`.

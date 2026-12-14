@@ -2,9 +2,9 @@ use super::super::interp::TextState;
 use super::grouping::{across, is_centred, row_rect};
 use super::{
     BlockStyle, CraftFont, Dict, Document, EditError, HashMap, LineEdit, MAX_TYPE3_GLYPHS, Matrix, Metrics, Object, Op, PdfString, Pieces,
-    RangeStyle, TextBlock, TextLine, Type3Glyph, builtin_thai_choice, coincident_ops, content_streams, fallback_face, japanese_glyph_from,
-    needs_type3, no_fallback_font, no_glyph_for, page_dict, reveal_ops, rewritten_contents, row_break, source_encodes, source_family, source_program,
-    source_show, source_space, source_width, splice, type3_faces, type3_glyph, write_type3_glyphs,
+    RangeStyle, TextBlock, TextLine, Type3Glyph, builtin_thai_choice, coincident_ops, company_family_like, content_streams, fallback_face,
+    japanese_glyph_from, needs_type3, no_fallback_font, no_glyph_for, page_dict, reveal_ops, rewritten_contents, row_break, source_encodes,
+    source_family, source_program, source_show, source_space, source_width, splice, type3_faces, type3_glyph, write_type3_glyphs,
 };
 
 // The draft is capped at 4 MiB; also bound the outline data prepared across all fallback faces.
@@ -33,6 +33,9 @@ struct FontResolver<'a> {
     metrics: &'a mut std::collections::BTreeMap<String, Metrics>,
     full_faces: HashMap<String, String>,
     programs: HashMap<String, Option<std::sync::Arc<Vec<u8>>>>,
+    /// Resources embedded as a stand-in for the source's own program (a company or registered
+    /// face of the same family, or a company fallback): their widths are calibrated to the source.
+    substitutes: std::collections::HashSet<String>,
 }
 
 impl FontResolver<'_> {
@@ -56,10 +59,11 @@ impl FontResolver<'_> {
                 return Ok(Some(resource.to_owned()));
             }
             let base_font = self.metrics.get(resource).map_or(source.base_font.as_str(), |m| m.base_font.as_str());
-            if let Some(face) =
-                pdfcraft_fonts::embedding::matching_faces(base_font).into_iter().find(|face| pdfcraft_fonts::embedding::covers(face.bytes, text))
+            if let Some(face) = pdfcraft_fonts::embedding::matching_faces_for_style(base_font, source.bold, source.italic)
+                .into_iter()
+                .find(|face| pdfcraft_fonts::embedding::covers(face.bytes, text))
             {
-                return self.embed_face(face.name(), face.bytes, face.family, "the full source font could not be loaded").map(Some);
+                return self.embed_substitute(face.name(), face, "the full source font could not be loaded").map(Some);
             }
             return Err(EditError::Invalid(format!(
                 "the selected font resource {resource} cannot show U+{:04X}",
@@ -75,10 +79,11 @@ impl FontResolver<'_> {
         }) {
             return Ok(Some(name.clone()));
         }
-        if let Some(face) =
-            pdfcraft_fonts::embedding::matching_faces(&source.base_font).into_iter().find(|face| pdfcraft_fonts::embedding::covers(face.bytes, text))
+        if let Some(face) = pdfcraft_fonts::embedding::matching_faces_for_style(&source.base_font, source.bold, source.italic)
+            .into_iter()
+            .find(|face| pdfcraft_fonts::embedding::covers(face.bytes, text))
         {
-            return self.embed_face(face.name(), face.bytes, face.family, "the full source font could not be loaded").map(Some);
+            return self.embed_substitute(face.name(), face, "the full source font could not be loaded").map(Some);
         }
         let Some(bytes) = self
             .programs
@@ -95,6 +100,13 @@ impl FontResolver<'_> {
         }
         let family = pdfcraft_fonts::embedding::names(&bytes).map_or_else(|_| source.base_font.clone(), |(family, _)| family);
         self.embed_face(key, &bytes, &family, "the source font could not be loaded").map(Some)
+    }
+
+    /// [`Self::embed_face`] for a face standing in for the source's program, remembered as one.
+    fn embed_substitute(&mut self, key: String, face: &'static CraftFont, missing_message: &str) -> Result<String, EditError> {
+        let name = self.embed_face(key, face.bytes, face.family, missing_message)?;
+        self.substitutes.insert(name.clone());
+        Ok(name)
     }
 
     fn embed_face(&mut self, key: String, bytes: &[u8], family: &str, missing_message: &str) -> Result<String, EditError> {
@@ -147,6 +159,8 @@ struct PreparedCharacters {
     values: Vec<StyledChar>,
     substituted: Option<String>,
     thai: ThaiShaping,
+    /// The stand-in resources ([`FontResolver::substitutes`]), whose widths are calibrated.
+    substitutes: std::collections::HashSet<String>,
 }
 
 /// How the Thai spans of an edit are shaped, by the font name their characters carry.
@@ -191,7 +205,8 @@ impl CharacterPreparation<'_> {
         let mut chars = Vec::new();
         let mut substituted = None;
         let mut fallback = FallbackBuilder::new(max_glyphs);
-        let mut resolver = FontResolver { doc, fonts, metrics, full_faces: HashMap::new(), programs: HashMap::new() };
+        let mut resolver =
+            FontResolver { doc, fonts, metrics, full_faces: HashMap::new(), programs: HashMap::new(), substitutes: Default::default() };
         for (range, index) in spans {
             let source = lines.get(index).unwrap_or(first);
             let span = draft.get(range.clone()).unwrap_or_default();
@@ -292,17 +307,27 @@ impl CharacterPreparation<'_> {
                     name.clone()
                 } else if let Some(name) = resolver.encodable_font(source, &text, requested)? {
                     name
-                } else if (ch.is_ascii() || matches!(u32::from(ch), 0x0e00..=0x0e7f))
-                    && !pdfcraft_fonts::embedding::matching_faces(&source.base_font).is_empty()
-                    && let Some(face) = pdfcraft_fonts::embedding::fallback_company_font(&source.base_font, source.bold, &text)
+                } else if !ch.is_whitespace()
+                    // A bare standard-14 name keeps its standard-14 stand-in. Any other source (a
+                    // subset, a CAD or unknown face) gets an embedded TrueType face, rather than an
+                    // unembedded Type 1 one, for the Latin text such a stand-in could show. Thai,
+                    // which is shaped, takes a company
+                    // face only for a source of a company family, as before. A space draws
+                    // nothing: an embedded face for it alone would only split the row's shaping.
+                    && (ch.is_ascii()
+                        || !needs_type3(&text)
+                        || (matches!(u32::from(ch), 0x0e00..=0x0e7f)
+                            && !pdfcraft_fonts::embedding::matching_faces(&source.base_font).is_empty()))
+                    && !pdfcraft_fonts::embedding::is_bare_standard14(&source.base_font)
+                    && let Some(face) = pdfcraft_fonts::embedding::fallback_company_font_preferring(
+                        &source.base_font,
+                        source.bold,
+                        &text,
+                        company_family_like(&source.base_font),
+                    )
                 {
                     substituted = Some(face.family.to_owned());
-                    resolver.embed_face(
-                        format!("company-fallback:{}", face.name()),
-                        face.bytes,
-                        face.family,
-                        "the fallback company font could not be loaded",
-                    )?
+                    resolver.embed_substitute(format!("company-fallback:{}", face.name()), face, "the fallback company font could not be loaded")?
                 } else if needs_type3(&text) {
                     fallback.prepare(source, ch, &text, chars.len())?
                 } else {
@@ -313,7 +338,10 @@ impl CharacterPreparation<'_> {
                 chars.push((ch, index, name));
             }
         }
+        let substitutes = std::mem::take(&mut resolver.substitutes);
         drop(resolver);
+        let special = |name: &str| thai.outlined.contains(name) || thai.legacy.contains_key(name) || thai.program.contains_key(name);
+        promote_split_words(&mut chars, &substitutes, metrics, special);
         for group in fallback.groups {
             let written = write_type3_glyphs(doc, fonts, group.face, false, group.glyphs, fallback.per_font);
             for name in &written.names {
@@ -330,7 +358,51 @@ impl CharacterPreparation<'_> {
             }
             substituted = Some(written.family.to_owned());
         }
-        Ok(PreparedCharacters { values: chars, substituted, thai })
+        Ok(PreparedCharacters { values: chars, substituted, thai, substitutes })
+    }
+}
+
+/// A word (or number) whose characters ended up in two fonts -- the source subset for the glyphs it
+/// has and a full stand-in face for the ones it lacks -- is set wholly in that stand-in, so `1234`
+/// never shows `123` in one face and `4` in another, with different weight, width and hinting.
+/// Only when the word has one stand-in, that face shows the whole word, and no character of it is
+/// shaped by a Thai path of its own.
+fn promote_split_words(
+    chars: &mut [StyledChar],
+    substitutes: &std::collections::HashSet<String>,
+    metrics: &std::collections::BTreeMap<String, Metrics>,
+    special: impl Fn(&str) -> bool,
+) {
+    let breaks = |c: &StyledChar| c.0.is_whitespace() || row_break(c.0);
+    let mut start = 0;
+    while start < chars.len() {
+        let Some(first) = chars.get(start) else { break };
+        if breaks(first) {
+            start += 1;
+            continue;
+        }
+        let index = first.1;
+        let mut end = start + 1;
+        while chars.get(end).is_some_and(|c| !breaks(c) && c.1 == index) {
+            end += 1;
+        }
+        if let Some(word) = chars.get_mut(start..end) {
+            let mut stand_ins = word.iter().map(|c| c.2.as_str()).filter(|n| substitutes.contains(*n));
+            let stand_in = stand_ins.next().map(str::to_owned);
+            let single = stand_in.as_deref().is_some_and(|s| stand_ins.all(|n| n == s));
+            if let Some(stand_in) = stand_in.filter(|_| single)
+                && word.iter().any(|c| c.2 != stand_in)
+                && !word.iter().any(|c| special(&c.2) || c.2.is_empty())
+            {
+                let text: String = word.iter().map(|c| c.0).collect();
+                if metrics.get(&stand_in).is_some_and(|m| source_encodes(m, &text)) {
+                    for c in word.iter_mut() {
+                        c.2.clone_from(&stand_in);
+                    }
+                }
+            }
+        }
+        start = end;
     }
 }
 
@@ -1687,6 +1759,7 @@ pub(crate) fn rewrite_styled_block(
     let thai = prepared.thai;
     let chars = prepared.values;
     let substituted = prepared.substituted;
+    let substitutes = prepared.substitutes;
     let phrase_size = block.phrase_size();
     let size_of = |source: &TextLine, index: usize| {
         overrides.get(&index).and_then(|r| r.size).or(style.size).or(phrase_size).unwrap_or(source.size).max(0.1) / source.origin.k.max(1e-6)
@@ -1710,25 +1783,17 @@ pub(crate) fn rewrite_styled_block(
     let mut calibration = calibration_factors(lines, &metrics, style, &overrides, space_of);
     fit_to_phrase(&mut calibration, lines, phrase_size);
     let sub_cal_of = |source: &TextLine, index: usize, ch: char, font_name: &str, space_w: f64| -> Option<f64> {
-        let is_sub = font_name.starts_with("company-fallback:") || (font_name.starts_with("PCEd") && !ch.is_whitespace());
+        // `embed_face` names its resources `PCFull<n>`, so the stand-ins are tracked by name.
+        let is_sub = substitutes.contains(font_name) || (font_name.starts_with("PCEd") && !ch.is_whitespace());
         if is_changed_face(style, &overrides, index) || font_name == source.font || !is_sub {
             return None;
         }
         let m_sub = metrics.get(font_name)?;
-        let fallback_nominal = source_width(
-            m_sub,
-            &source.text,
-            size_of(source, index),
-            space_w,
-            source.origin.state.char_spacing,
-            source.origin.state.word_spacing,
-        ) * across(source);
+        let fallback_nominal =
+            source_width(m_sub, &source.text, size_of(source, index), space_w, source.origin.state.char_spacing, source.origin.state.word_spacing)
+                * across(source);
         let target_w = source.rect[2] - source.rect[0];
-        if fallback_nominal > 0.0 && target_w > 0.0 {
-            Some((target_w / fallback_nominal).clamp(0.55, 1.5))
-        } else {
-            None
-        }
+        if fallback_nominal > 0.0 && target_w > 0.0 { Some((target_w / fallback_nominal).clamp(0.55, 1.5)) } else { None }
     };
     let advance = |item: &(char, usize, String)| -> f64 {
         let source = lines.get(item.1).unwrap_or(first);
