@@ -84,6 +84,11 @@ impl VectorEditState {
         self.connectors.iter().find(|c| c.leader == index)
     }
 
+    /// The callout whose arrowhead includes picked-up path `index`.
+    fn connector_of_head(&self, index: usize) -> Option<&Connector> {
+        self.connectors.iter().find(|c| c.heads.contains(&index))
+    }
+
     /// The callouts that hang on the frame `index`.
     fn connectors_on(&self, frame: usize) -> Vec<Connector> {
         self.connectors.iter().filter(|c| c.frame == Some(frame)).cloned().collect()
@@ -303,6 +308,20 @@ pub(crate) fn hit(xf: &PageXform, info: &DocInfo, page: usize, view: &DocView, p
             }
         }
     }
+    // The arrowhead of a callout: drag it and the leader's end goes with it. It comes before the end
+    // points of other lines that happen to finish at the tip, but not before the end points of the
+    // selected line or of a leader, which are the arrowhead's own handles.
+    let own_node = best.is_some_and(|(_, bp, _, _)| state.selected == Some(bp) || state.connector_of_leader(bp).is_some());
+    if !own_node {
+        for hi in state.connectors.iter().flat_map(|c| c.heads.iter().copied()) {
+            let Some(head) = state.paths.get(hi) else { continue };
+            let runs = outline(xf, info, page, head);
+            let near_head = runs.iter().flat_map(|run| run.windows(2).map(|w| distance_to_segment(p, w[0], w[1]))).fold(f32::INFINITY, f32::min) <= PICK;
+            if near_head || runs.iter().any(|run| inside_polygon(run, p)) {
+                return Some(Hit::new(Owner::VectorBody { path: Some(hi) }, Layer::Handle, egui::CursorIcon::Move));
+            }
+        }
+    }
     // WHY: open-path endpoints coincide with 8-handle resize corners on lines/arrows; let users grab endpoints first.
     if let Some((_, path, seg, handle)) = best
         && state.paths.get(path).is_some_and(|vp| !vp.closed && !matches!(vp.segments.last(), Some(PathSeg::Close)))
@@ -450,7 +469,9 @@ fn begin_drag(state: &mut VectorEditState, owner: Owner, xf: &PageXform, info: &
                 if let Some(pi) = path {
                     state.selected = Some(pi);
                     let conns = state.connectors_on(pi);
-                    state.snapshot = if conns.is_empty() {
+                    state.snapshot = if let Some(c) = state.connector_of_head(pi).cloned() {
+                        callout::snapshot(&state.paths, &[c], false)
+                    } else if conns.is_empty() {
                         state.paths.get(pi).map(|p| vec![(pi, p.clone())]).unwrap_or_default()
                     } else {
                         callout::snapshot(&state.paths, &conns, true)
@@ -566,19 +587,7 @@ pub(crate) fn page_input(resp: &egui::Response, ptr: &PagePointer, at: PageRef<'
     } else if let Some(body) = state.body {
         view.cursor.claim(Layer::Drag, egui::CursorIcon::Move);
         if let Some(cur) = pointer.and_then(|at| to_user(xf, info, page, at)) {
-            let delta = [cur[0] - body.origin[0], cur[1] - body.origin[1]];
-            let conns = body.path.map(|pi| state.connectors_on(pi)).unwrap_or_default();
-            if !conns.is_empty() {
-                for c in conns {
-                    callout::move_frame(&mut state.paths, &state.snapshot, &c, delta);
-                }
-            } else {
-                for (i, orig) in &state.snapshot {
-                    if let Some(p) = state.paths.get_mut(*i) {
-                        p.segments = map_segments(&orig.segments, |q| [q[0] + delta[0], q[1] + delta[1]]);
-                    }
-                }
-            }
+            move_body(state, body.path, [cur[0] - body.origin[0], cur[1] - body.origin[1]]);
         }
         if resp.drag_stopped() || !ptr.primary_down {
             state.body = None;
@@ -633,6 +642,27 @@ pub(crate) fn page_input(resp: &egui::Response, ptr: &PagePointer, at: PageRef<'
     }
     if let Some(patches) = commit.filter(|p| !p.is_empty()) {
         view.pending_edit = Some(Edit::EditVectors { page, edits: VectorEdits { patches, ..Default::default() } });
+    }
+}
+
+/// Carry the body held by the pointer `delta` from where the drag began: an arrowhead takes its
+/// leader's end with it, a frame its callouts, anything else just moves.
+fn move_body(state: &mut VectorEditState, path: Option<usize>, delta: [f64; 2]) {
+    if let Some(c) = path.and_then(|pi| state.connector_of_head(pi)).cloned() {
+        callout::move_head(&mut state.paths, &state.snapshot, &c, delta);
+        return;
+    }
+    let conns = path.map(|pi| state.connectors_on(pi)).unwrap_or_default();
+    if conns.is_empty() {
+        for (i, orig) in &state.snapshot {
+            if let Some(p) = state.paths.get_mut(*i) {
+                p.segments = map_segments(&orig.segments, |q| [q[0] + delta[0], q[1] + delta[1]]);
+            }
+        }
+    } else {
+        for c in conns {
+            callout::move_frame(&mut state.paths, &state.snapshot, &c, delta);
+        }
     }
 }
 

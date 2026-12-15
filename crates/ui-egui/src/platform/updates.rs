@@ -23,6 +23,26 @@ struct BjchiManifest {
     download_url: String,
     #[serde(default)]
     notes: String,
+    /// Size of the zip in bytes, for the progress bar (optional).
+    #[serde(default)]
+    size: u64,
+    /// SHA-256 of the zip; when present the download is checked before it is installed.
+    #[serde(default)]
+    sha256: String,
+}
+
+/// An update being downloaded, or ready to install, inside the app.
+#[cfg(not(target_arch = "wasm32"))]
+struct Install {
+    version: String,
+    rx: std::sync::mpsc::Receiver<super::self_update::Progress>,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    stage: &'static str,
+    bytes: u64,
+    total: u64,
+    /// The unpacked build, once ready.
+    ready: Option<std::path::PathBuf>,
+    error: Option<String>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -56,6 +76,8 @@ pub(crate) struct Updates {
     bjchi_state: BjchiUpdateState,
     #[cfg(not(target_arch = "wasm32"))]
     bjchi_rx: Option<std::sync::mpsc::Receiver<Result<BjchiManifest, String>>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    install: Option<Install>,
     /// How many times `on_exit` called [`Updates::exiting`].
     #[cfg(test)]
     exits: u32,
@@ -71,7 +93,7 @@ impl Updates {
     pub(crate) fn prompt_open(&self) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            self.updater.prompt_open() || matches!(self.bjchi_state, BjchiUpdateState::Available(_))
+            self.updater.prompt_open() || matches!(self.bjchi_state, BjchiUpdateState::Available(_)) || self.install.is_some()
         }
         #[cfg(target_arch = "wasm32")]
         {
@@ -96,6 +118,8 @@ impl Default for Updates {
             bjchi_state: BjchiUpdateState::Idle,
             #[cfg(not(target_arch = "wasm32"))]
             bjchi_rx: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            install: None,
             #[cfg(test)]
             exits: 0,
             #[cfg(test)]
@@ -199,6 +223,25 @@ impl PdfCraftApp {
                     wake.request_repaint();
                 });
             }
+            if let Some(install) = &mut updates.install {
+                use super::self_update::Progress;
+                while let Ok(p) = install.rx.try_recv() {
+                    match p {
+                        Progress::Downloading { bytes, total } => {
+                            install.stage = "Downloading";
+                            install.bytes = bytes;
+                            install.total = total;
+                        }
+                        Progress::Checking => install.stage = "Checking the download",
+                        Progress::Unpacking => install.stage = "Unpacking",
+                        Progress::Ready(root) => {
+                            install.stage = "Ready";
+                            install.ready = Some(root);
+                        }
+                        Progress::Failed(e) => install.error = Some(e),
+                    }
+                }
+            }
             if let Some(rx) = &updates.bjchi_rx
                 && let Ok(res) = rx.try_recv()
             {
@@ -272,6 +315,7 @@ pub(crate) fn dialog(app: &mut PdfCraftApp, ctx: &egui::Context) {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn show_bjchi_update_ui(app: &mut PdfCraftApp, ctx: &egui::Context) {
+    show_install_window(app, ctx);
     let state = app.updates.bjchi_state.clone();
     match state {
         BjchiUpdateState::Idle => {}
@@ -311,19 +355,23 @@ fn show_bjchi_update_ui(app: &mut PdfCraftApp, ctx: &egui::Context) {
                         if ui.button("Later").clicked() {
                             dismiss = true;
                         }
-                        if ui.button("Download Update").clicked() {
+                        if ui.button("Download and install").clicked() {
                             let url = if m.download_url.trim().is_empty() {
                                 BJCHI_DOWNLOAD_URL.to_owned()
                             } else {
                                 m.download_url.trim().to_owned()
                             };
-                            download_url = Some(url);
+                            download_url = Some((url, m.clone()));
                             dismiss = true;
                         }
                     });
                 });
-            if let Some(url) = download_url {
-                app.open_url(&url);
+            if let Some((url, m)) = download_url {
+                if cfg!(target_os = "windows") {
+                    start_install_download(app, ctx, &url, &m);
+                } else {
+                    app.open_url(&url);
+                }
             }
             if dismiss {
                 app.updates.bjchi_state = BjchiUpdateState::Idle;
@@ -360,6 +408,92 @@ fn show_bjchi_update_ui(app: &mut PdfCraftApp, ctx: &egui::Context) {
                             app.updates.open = false;
                         }
                     });
+            }
+        }
+    }
+}
+
+/// Starts downloading the update in the background; the window shows how far it got.
+#[cfg(not(target_arch = "wasm32"))]
+fn start_install_download(app: &mut PdfCraftApp, ctx: &egui::Context, url: &str, m: &BjchiManifest) {
+    use super::self_update::{Job, run};
+    let job = Job { url: url.to_owned(), version: m.version.trim().to_owned(), size: m.size, sha256: m.sha256.clone() };
+    let (tx, rx) = std::sync::mpsc::channel();
+    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (flag, wake, version) = (cancel.clone(), ctx.clone(), job.version.clone());
+    std::thread::spawn(move || run(&job, &tx, &flag, &wake));
+    app.updates.install = Some(Install { version, rx, cancel, stage: "Starting", bytes: 0, total: 0, ready: None, error: None });
+}
+
+/// The window of an update in progress: a progress bar while it downloads, then the restart.
+/// The app restarts by itself once the update is ready and nothing is unsaved; with unsaved work
+/// it asks to save first and restarts when that is done.
+#[cfg(not(target_arch = "wasm32"))]
+fn show_install_window(app: &mut PdfCraftApp, ctx: &egui::Context) {
+    let Some(install) = &app.updates.install else { return };
+    let (version, stage, bytes, total, ready, error) = (install.version.clone(), install.stage, install.bytes, install.total, install.ready.clone(), install.error.clone());
+    let mut close = false;
+    egui::Window::new("PdfCraft (BJCHI) — Updating")
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .show(ctx, |ui| {
+            ui.set_width(380.0);
+            ui.label(egui::RichText::new(format!("Updating to v{version}")).strong());
+            ui.add_space(6.0);
+            if let Some(e) = &error {
+                ui.colored_label(ui.visuals().error_fg_color, format!("The update was not installed: {e}"));
+                ui.label("Your documents and the installed version are unchanged.");
+                ui.add_space(8.0);
+                close = ui.button("Close").clicked();
+            } else if ready.is_some() {
+                if app.first_dirty().is_some() {
+                    ui.label("The update is ready. Save your open documents, then restart.");
+                } else {
+                    ui.label("The update is ready. Restarting…");
+                }
+                ui.add_space(8.0);
+                // Enabled only with nothing unsaved; the restart itself happens below.
+                ui.add_enabled(app.first_dirty().is_none(), egui::Button::new("Restart now"));
+            } else {
+                let fraction = if total > 0 { (bytes as f32 / total as f32).clamp(0.0, 1.0) } else { 0.0 };
+                let mb = |n: u64| n as f64 / 1_048_576.0;
+                let text = if stage == "Downloading" && total > 0 {
+                    format!("Downloading {:.1} of {:.1} MB", mb(bytes), mb(total))
+                } else if stage == "Downloading" {
+                    format!("Downloading {:.1} MB", mb(bytes))
+                } else {
+                    format!("{stage}…")
+                };
+                let bar = if stage == "Downloading" && total > 0 { egui::ProgressBar::new(fraction).text(text) } else { egui::ProgressBar::new(1.0).animate(true).text(text) };
+                ui.add(bar);
+                ui.add_space(8.0);
+                if ui.button("Cancel").clicked() {
+                    close = true;
+                }
+            }
+        });
+    if close {
+        if let Some(install) = app.updates.install.take() {
+            install.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        return;
+    }
+    // Restart by itself when the update is ready and nothing is unsaved.
+    if let Some(root) = ready
+        && app.first_dirty().is_none()
+    {
+        let work = root.parent().and_then(|p| p.parent()).map(std::path::Path::to_path_buf).unwrap_or_else(|| root.clone());
+        match super::self_update::start_install(&work, &root) {
+            Ok(()) => {
+                app.updates.install = None;
+                app.request_quit(ctx);
+            }
+            Err(e) => {
+                if let Some(install) = &mut app.updates.install {
+                    install.ready = None;
+                    install.error = Some(e);
+                }
             }
         }
     }

@@ -6413,6 +6413,56 @@ fn the_top_bar_has_undo_and_redo_buttons_for_new_users() {
 }
 
 #[test]
+fn pages_dragged_out_of_the_window_become_a_new_pdf_beside_the_document() {
+    let dir = std::env::temp_dir().join(format!("pdfcraft-dragout-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = dir.join("book.pdf");
+    std::fs::write(&source, fixture(6)).unwrap();
+    let path = source.to_string_lossy().into_owned();
+    let mut h = harness(1, move |app| {
+        app.open_path(&path);
+    });
+    {
+        let app = h.state_mut();
+        let i = app.views.len() - 1;
+        app.active = Some(i);
+        app.views[i].select_pages(&[1, 2, 3]);
+        app.views[i].pending_action = Some(pdfcraft_ui_egui::canvas::ViewAction::ExtractOutside);
+    }
+    h.run_steps(4);
+    let made = dir.join("book (pages 2-4).pdf");
+    let bytes = std::fs::read(&made).expect("the pages were saved beside the document");
+    let doc = pdfcraft_cos::Document::open(std::sync::Arc::new(bytes)).unwrap();
+    assert_eq!(pdfcraft_model::pages(&doc).len(), 3, "exactly the three selected pages");
+    assert_eq!(std::fs::read(&source).unwrap(), fixture(6), "the document itself is untouched");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_pages_panel_can_list_a_range_of_pages_at_a_time() {
+    let mut h = harness(30, |app| app.right = Some(pdfcraft_ui_egui::RightPanel::Pages));
+    assert!(h.query_by_label("Page 1").is_some());
+    h.state_mut().views[0].thumb_range = Some((0, 5));
+    h.run_steps(3);
+    assert!(h.query_by_label("Page 5").is_some(), "the fifth page is listed");
+    assert!(h.query_by_label("Page 6").is_none(), "the sixth is not");
+    assert!(h.query_by_label("Page 30").is_none());
+    h.state_mut().views[0].thumb_range = Some((20, 25));
+    h.run_steps(3);
+    assert!(h.query_by_label("Page 21").is_some(), "a later range lists its own pages");
+    assert!(h.query_by_label("Page 1").is_none());
+}
+
+#[test]
+fn the_top_bar_has_a_magnifier_that_opens_the_find_bar() {
+    let mut h = harness(2, |_| {});
+    assert!(h.state().views[0].find.is_none(), "the find bar starts closed");
+    h.get_by_label_contains("Find in document (").click();
+    h.run_steps(3);
+    assert!(h.state().views[0].find.is_some(), "the magnifier opens the same find bar as Ctrl+F");
+}
+
+#[test]
 fn one_editor_contains_mixed_styles_and_visual_rows() {
     let _gpu = gpu();
     let bytes = source_font_fixture_with_text(

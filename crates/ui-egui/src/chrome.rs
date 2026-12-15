@@ -580,7 +580,7 @@ const MODE_BAR_RIGHT: f32 = 3.0 * 32.0 + 3.0 * 4.0 + 8.0;
 const MODE_BAR_SEARCH_MIN: f32 = 140.0;
 /// Width of the quick buttons (Open, Undo, Redo) beside Save and Print, and their gaps. They show
 /// only while the search field keeps its least width beside them.
-const MODE_BAR_QUICK: f32 = 3.0 * 32.0 + 3.0 * 4.0 + 8.0;
+const MODE_BAR_QUICK: f32 = 4.0 * 32.0 + 4.0 * 4.0 + 8.0;
 
 pub fn mode_bar(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let t = Tokens::get(ui.ctx());
@@ -679,6 +679,11 @@ pub fn mode_bar(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                         let tip = crate::commands::command_tip(ui.ctx(), tl!("Open ({key})"), "file.open");
                         if icons::button(ui, "folder-open", 32.0, false, &tip).clicked() {
                             app.run_command("file.open");
+                        }
+                        // The magnifier: the same search as Ctrl+F, for people who don't know the shortcut.
+                        let tip = crate::commands::command_tip(ui.ctx(), tl!("Find in document ({key})"), "edit.find");
+                        if ui.add_enabled_ui(has_doc, |ui| icons::button(ui, "search", 32.0, false, &tip)).inner.clicked() {
+                            app.run_command("edit.find");
                         }
                     }
                     ui.add_space(8.0);

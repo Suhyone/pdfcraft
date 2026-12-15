@@ -1161,10 +1161,10 @@ pub(crate) fn rewrite_block_from(
     // The line's own rectangular clip grows to hold what it now draws, or the end is cut off.
     let mut clip = if over { None } else { crate::widened_clip(&ops, emit.bt_op, emit.ctm, reach.bounds()) };
     let new_data = splice(&pieces, &ops, |i| {
-        if clip.as_ref().is_some_and(|(at, _)| *at == i) {
-            if let Some((_, re)) = clip.take() {
-                return (vec![re], false);
-            }
+        if clip.as_ref().is_some_and(|(at, _)| *at == i)
+            && let Some((_, re)) = clip.take()
+        {
+            return (vec![re], false);
         }
         let mut insert = if i == at { std::mem::take(&mut block_ops) } else { Vec::new() };
         let keep = !dropped.contains(&i);

@@ -697,6 +697,47 @@ impl PdfCraftApp {
         self.dialog = Some(crate::Dialog::Extract);
     }
 
+    /// The selected pages dragged out of the window: save them as a new PDF in the folder of the
+    /// document (the Documents folder when it has none), under a name that holds the page numbers
+    /// and never replaces a file. The document itself is not changed.
+    pub fn extract_pages_beside_document(&mut self) {
+        let Some((i, id)) = self.active_ids() else { return };
+        let mut pages = self.views[i].target_pages();
+        pages.sort_unstable();
+        pages.dedup();
+        let (Some(&first), Some(&last)) = (pages.first(), pages.last()) else { return };
+        let Some(doc) = self.session.get(id) else { return };
+        let stem = strip_pdf(&doc.name).to_string();
+        let folder = doc
+            .path
+            .as_deref()
+            .and_then(|p| std::path::Path::new(p).parent().map(std::path::Path::to_path_buf))
+            .filter(|p| p.is_dir())
+            .or_else(dirs_documents);
+        let Some(folder) = folder else {
+            self.notify("Couldn't find a folder to save the pages in");
+            return;
+        };
+        let bytes = match self.session.extract(id, &pages) {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                self.notify_fmt("Couldn't extract pages: {e}", &[("e", &e.to_string())]);
+                return;
+            }
+        };
+        let range = if pages.len() == last - first + 1 { format!("{}-{}", first + 1, last + 1) } else { format!("{} pages", pages.len()) };
+        let mut path = folder.join(format!("{stem} (pages {range}).pdf"));
+        let mut n = 2;
+        while path.exists() {
+            path = folder.join(format!("{stem} (pages {range}) {n}.pdf"));
+            n += 1;
+        }
+        match crate::editing::write_atomically(&path.to_string_lossy(), &bytes) {
+            Ok(()) => self.notify_fmt("Saved {n} pages as {file}", &[("n", &pages.len().to_string()), ("file", &path.to_string_lossy())]),
+            Err(e) => self.notify_fmt("Couldn't save the pages: {e}", &[("e", &e.to_string())]),
+        }
+    }
+
     /// Copy the pages typed in Extract pages, else the selected pages (or the current page), into
     /// a new unsaved document tab.
     pub fn extract_selection(&mut self) {
@@ -1262,4 +1303,11 @@ mod font_scan_tests {
     fn a_panicking_font_scan_finishes_with_an_empty_list() {
         assert!(super::discover_fonts_safely(|| panic!("synthetic font scan failure")).is_empty());
     }
+}
+
+/// The user's Documents folder, where pages dragged out of a document that was never saved go.
+fn dirs_documents() -> Option<std::path::PathBuf> {
+    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?;
+    let docs = std::path::PathBuf::from(home).join("Documents");
+    docs.is_dir().then_some(docs)
 }

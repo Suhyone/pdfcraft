@@ -13,6 +13,9 @@ pub(crate) const JOIN_TOL: f64 = 1.0;
 const EDGE_TOL: f64 = 2.0;
 /// The longest side (points) of the bounding box of an arrowhead.
 pub(crate) const ARROW_MAX: f64 = 30.0;
+/// The shortest leader line (longest side of its box, points). Drawings scaled down to a sheet have
+/// leaders of 10 points or less, so a leader is any line longer than its arrowhead and this.
+pub(crate) const MIN_LEADER: f64 = 6.0;
 
 /// A leader line with the box it leaves and the arrowhead it ends in.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -115,7 +118,7 @@ pub(crate) fn is_arrowhead(path: &VectorPath) -> bool {
 pub(crate) fn dangling_ends(paths: &[VectorPath]) -> Vec<([f64; 2], usize)> {
     let mut out = Vec::new();
     for (i, path) in paths.iter().enumerate() {
-        if !is_polyline(path) || size_of(path) <= ARROW_MAX {
+        if !is_polyline(path) || size_of(path) <= MIN_LEADER {
             continue;
         }
         let pts = points_of(path);
@@ -135,7 +138,7 @@ pub(crate) fn dangling_ends(paths: &[VectorPath]) -> Vec<([f64; 2], usize)> {
 pub fn connectors(paths: &[VectorPath]) -> Vec<Connector> {
     let mut out = Vec::new();
     for (li, leader) in paths.iter().enumerate() {
-        if !is_polyline(leader) || size_of(leader) <= ARROW_MAX {
+        if !is_polyline(leader) || size_of(leader) <= MIN_LEADER {
             continue;
         }
         let pts = points_of(leader);
@@ -144,7 +147,7 @@ pub fn connectors(paths: &[VectorPath]) -> Vec<Connector> {
             paths
                 .iter()
                 .enumerate()
-                .filter(|(j, p)| *j != li && is_arrowhead(p) && points_of(p).iter().any(|q| near(*q, end, JOIN_TOL)))
+                .filter(|(j, p)| *j != li && is_arrowhead(p) && size_of(p) < size_of(leader) && points_of(p).iter().any(|q| near(*q, end, JOIN_TOL)))
                 .map(|(j, _)| j)
                 .collect()
         };
@@ -163,7 +166,16 @@ pub fn connectors(paths: &[VectorPath]) -> Vec<Connector> {
                 (false, true) => false,
                 _ => continue,
             },
-            (false, false) => continue,
+            // A short shelf piece under the text also touches the other end; the end with a
+            // filled arrowhead is the head.
+            (false, false) => {
+                let filled = |hs: &[usize]| hs.iter().any(|j| paths.get(*j).is_some_and(|p| p.closed || p.paint_op != "S"));
+                match (filled(&head_first), filled(&head_last)) {
+                    (true, false) => false,
+                    (false, true) => true,
+                    _ => continue,
+                }
+            }
         };
         let (heads, frame) = if tail_first { (head_last, frame_first) } else { (head_first, frame_last) };
         if heads.is_empty() && frame.is_none() {
@@ -218,6 +230,47 @@ mod tests {
         let c = connectors(&callout());
         assert_eq!(c.len(), 1);
         assert_eq!(c[0], Connector { leader: 1, heads: vec![2], frame: Some(0), tail_first: true });
+    }
+
+    /// A drawing scaled to a sheet has leaders of about 11 points with an arrowhead of several
+    /// small pieces (two filled triangles and four strokes) and a circle drawn as small segments.
+    #[test]
+    fn a_short_leader_in_a_scaled_drawing_finds_its_arrowhead() {
+        let tri = |id, a: [f64; 2], b: [f64; 2], c: [f64; 2]| {
+            path(id, "B*", vec![PathSeg::MoveTo(a), PathSeg::LineTo(b), PathSeg::LineTo(c), PathSeg::Close], true)
+        };
+        let stroke = |id, a: [f64; 2], b: [f64; 2]| path(id, "S", vec![PathSeg::MoveTo(a), PathSeg::LineTo(b)], false);
+        let tip = [572.3, 400.9];
+        let paths = vec![
+            tri(0, tip, [568.7, 397.6], [571.6, 397.6]),
+            tri(1, tip, [571.6, 399.6], [572.8, 401.6]),
+            stroke(2, tip, [568.7, 397.6]),
+            stroke(3, [572.8, 401.6], tip),
+            stroke(4, tip, [583.8, 412.1]),
+            stroke(5, [582.7, 414.4], [582.7, 414.9]),
+        ];
+        let c = connectors(&paths);
+        assert_eq!(c.len(), 1, "{c:?}");
+        assert_eq!(c[0].leader, 4);
+        assert!(!c[0].tail_first, "the arrowhead is at the first point");
+        assert!(c[0].heads.contains(&0) && c[0].heads.contains(&1), "{:?}", c[0].heads);
+        assert!(!c[0].heads.contains(&4), "the leader is not its own head");
+        assert_eq!(dangling_ends(&paths).len(), 1, "only the end away from the arrowhead and the circle is open: {:?}", dangling_ends(&paths));
+    }
+
+    /// A leader drawn in two pieces: a slanted one ending in the arrowhead and a short shelf under
+    /// the text. The shelf also touches an end of the slanted piece and must not count as a head.
+    #[test]
+    fn a_short_shelf_piece_is_not_taken_for_a_second_arrowhead() {
+        let stroke = |id, a: [f64; 2], b: [f64; 2]| path(id, "S", vec![PathSeg::MoveTo(a), PathSeg::LineTo(b)], false);
+        let tip = [261.5, 590.4];
+        let tri = path(0, "B*", vec![PathSeg::MoveTo(tip), PathSeg::LineTo([260.7, 588.0]), PathSeg::LineTo([262.2, 588.4]), PathSeg::Close], true);
+        let paths = vec![tri, stroke(1, tip, [266.6, 601.1]), stroke(2, [266.6, 601.1], [272.5, 601.1])];
+        let c = connectors(&paths);
+        assert_eq!(c.len(), 1, "{c:?}");
+        assert_eq!(c[0].leader, 1);
+        assert_eq!(c[0].heads, vec![0], "only the filled triangle is the head");
+        assert!(!c[0].tail_first, "the arrowhead is at the first point");
     }
 
     #[test]

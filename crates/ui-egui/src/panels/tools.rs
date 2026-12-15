@@ -27,6 +27,15 @@ pub(crate) const SHORTCUT_CATALOG: &[ShortcutDef] = &[
     ShortcutDef { id: "fill-sign", label: "Fill & Sign", icon: "signature", hue: [0x93, 0x33, 0xEA], action: ShortcutAction::QuickTool(crate::QuickTool::Fill(crate::fill_sign::FillTool::Text)) },
     ShortcutDef { id: "highlight", label: "Highlight", icon: "highlighter", hue: [0xCA, 0x8A, 0x04], action: ShortcutAction::Command("comment.highlight") },
     ShortcutDef { id: "sticky-note", label: "Sticky Note", icon: "message-square", hue: [0xEA, 0x58, 0x0C], action: ShortcutAction::Command("comment.sticky_note") },
+    ShortcutDef { id: "draw", label: "Draw", icon: "pencil", hue: [0xE1, 0x1D, 0x48], action: ShortcutAction::Command("comment.ink") },
+    ShortcutDef { id: "line", label: "Line", icon: "minus", hue: [0xE1, 0x1D, 0x48], action: ShortcutAction::Command("comment.line") },
+    ShortcutDef { id: "arrow", label: "Arrow", icon: "move-right", hue: [0xE1, 0x1D, 0x48], action: ShortcutAction::Command("comment.arrow") },
+    ShortcutDef { id: "rectangle", label: "Rectangle", icon: "square", hue: [0xE1, 0x1D, 0x48], action: ShortcutAction::Command("comment.square") },
+    ShortcutDef { id: "oval", label: "Oval", icon: "circle", hue: [0xE1, 0x1D, 0x48], action: ShortcutAction::Command("comment.circle") },
+    ShortcutDef { id: "connected-lines", label: "Connected lines", icon: "spline", hue: [0xE1, 0x1D, 0x48], action: ShortcutAction::Command("comment.polyline") },
+    ShortcutDef { id: "polygon", label: "Polygon", icon: "pentagon", hue: [0xE1, 0x1D, 0x48], action: ShortcutAction::Command("comment.polygon") },
+    ShortcutDef { id: "cloud", label: "Cloud", icon: "cloud", hue: [0xE1, 0x1D, 0x48], action: ShortcutAction::Command("comment.cloud") },
+    ShortcutDef { id: "draw-eraser", label: "Eraser", icon: "eraser", hue: [0xE1, 0x1D, 0x48], action: ShortcutAction::Command("comment.eraser") },
     ShortcutDef { id: "organize", label: "Organize Pages", icon: "layout-grid", hue: [0x25, 0x63, 0xEB], action: ShortcutAction::Tool("organize") },
     ShortcutDef { id: "combine", label: "Combine Files", icon: "files", hue: [0x4F, 0x46, 0xE5], action: ShortcutAction::Tool("combine") },
     ShortcutDef { id: "measure", label: "Measure", icon: "ruler", hue: [0x08, 0x91, 0xB2], action: ShortcutAction::Tool("measure") },
@@ -36,7 +45,7 @@ pub(crate) const SHORTCUT_CATALOG: &[ShortcutDef] = &[
 ];
 
 pub(crate) fn default_shortcuts() -> Vec<String> {
-    ["select", "hand", "edit-text", "add-text", "vector-edit", "fill-sign", "highlight", "sticky-note"]
+    ["select", "hand", "edit-text", "add-text", "vector-edit", "fill-sign", "highlight", "sticky-note", "draw", "line", "arrow", "rectangle", "oval"]
         .into_iter()
         .map(str::to_string)
         .collect()
@@ -118,7 +127,7 @@ fn shortcut_active(app: &PdfCraftApp, def: &ShortcutDef) -> bool {
             (a, b) => a == b,
         },
         ShortcutAction::Tool(id) => app.left == LeftPanel::Tool(id),
-        ShortcutAction::Command(_) => false,
+        ShortcutAction::Command(id) => matches!(app.quick_tool, crate::QuickTool::Comment(t) if t.command() == id),
     }
 }
 

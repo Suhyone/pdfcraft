@@ -808,6 +808,8 @@ pub struct DocView {
     pub(crate) panel_followed: Option<usize>,
     /// Scale of the thumbnails in the Pages inspector, independent of document and grid zoom.
     thumbnail_zoom: f32,
+    /// The pages the Pages inspector lists, as a half-open range of page indexes (`None`: all of them).
+    pub thumb_range: Option<(usize, usize)>,
     /// How large the page grid draws its pages (1.0 = the usual thumbnails).
     grid_zoom: f32,
     /// A zoom asked for this frame (toolbar, pinch, keys); the grid applies it once it has laid
@@ -865,6 +867,8 @@ pub enum ViewAction {
     /// Save the document as the grid shows it.
     Save,
     Extract,
+    /// The selected pages were dragged out of the window: save them as a new PDF beside the document.
+    ExtractOutside,
     Split,
     /// Split before each selected page: opens Split on that mode.
     SplitBeforeSelected,
@@ -1165,6 +1169,7 @@ impl DocView {
             panel_gap: None,
             panel_followed: None,
             thumbnail_zoom: 1.0,
+            thumb_range: None,
             grid_zoom: 1.0,
             grid_zoom_request: None,
             grid_anchor: None,
@@ -1270,6 +1275,7 @@ impl DocView {
         fresh.organize = self.organize;
         fresh.grid_zoom = self.grid_zoom;
         fresh.thumbnail_zoom = self.thumbnail_zoom;
+        fresh.thumb_range = self.thumb_range;
         // Same view key (`pane`), so the scroll offset egui keeps for it is still this view's.
         fresh.shown = self.shown;
         fresh.highlight_fields = self.highlight_fields;
