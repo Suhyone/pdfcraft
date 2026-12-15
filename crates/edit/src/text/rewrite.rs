@@ -1158,7 +1158,14 @@ pub(crate) fn rewrite_block_from(
         block_ops.extend(reopen_text_object(emit.tlm, emit.tm, after.font.as_ref().map(|(_, size)| *size), after.scale));
     }
     let mut advances = dropped_advances(doc, &ops, &res, &dropped);
+    // The line's own rectangular clip grows to hold what it now draws, or the end is cut off.
+    let mut clip = if over { None } else { crate::widened_clip(&ops, emit.bt_op, emit.ctm, reach.bounds()) };
     let new_data = splice(&pieces, &ops, |i| {
+        if clip.as_ref().is_some_and(|(at, _)| *at == i)
+            && let Some((_, re)) = clip.take()
+        {
+            return (vec![re], false);
+        }
         let mut insert = if i == at { std::mem::take(&mut block_ops) } else { Vec::new() };
         let keep = !dropped.contains(&i);
         insert.extend(dropped_side_effects(&ops, i, keep, split.then_some(start)));

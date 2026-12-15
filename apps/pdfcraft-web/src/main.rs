@@ -65,6 +65,9 @@ fn main() {
                         bridge.listen(app.startup_inbox.clone(), cc.egui_ctx.clone());
                         app.host_save = Some(bridge.save_fn());
                         app.host_dirty = Some(bridge.dirty_fn());
+                        if let Some(canvas) = app_canvas() {
+                            app.host_autosave = Some(host::autosave_fn(canvas));
+                        }
                         bridge.post_ready();
                     } else if query_param("host").as_deref() == Some("parent") {
                         eframe::web_sys::console::warn_1(
@@ -210,6 +213,23 @@ mod host {
                 }
             })
         }
+    }
+
+    /// Safety copies of unsaved work for the page: a `pdfcraft:autosave` event on the canvas with
+    /// `{ name, bytes }`, which the page keeps where a power loss or a crashed tab leaves it. It
+    /// is not a save, and the page may ignore it (an older bridge does).
+    pub fn autosave_fn(canvas: web_sys::HtmlCanvasElement) -> pdfcraft_ui_egui::HostAutosaveFn {
+        Box::new(move |name: &str, bytes: &[u8]| {
+            let buffer = js_sys::Uint8Array::from(bytes).buffer();
+            let detail = js_sys::Object::new();
+            let err = |e: eframe::wasm_bindgen::JsValue| format!("{e:?}");
+            js_sys::Reflect::set(&detail, &"name".into(), &name.into()).map_err(err)?;
+            js_sys::Reflect::set(&detail, &"bytes".into(), &buffer.into()).map_err(err)?;
+            let init = web_sys::CustomEventInit::new();
+            init.set_detail(&detail.into());
+            let event = web_sys::CustomEvent::new_with_event_init_dict("pdfcraft:autosave", &init).map_err(err)?;
+            canvas.dispatch_event(&event).map(|_| ()).map_err(err)
+        })
     }
 
     /// The `pdfcraft:open` payload, `{ name, bytes }` where `bytes` holds a PDF: queue it like a

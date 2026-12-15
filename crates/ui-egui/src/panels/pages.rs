@@ -33,7 +33,7 @@ pub(super) fn page_tools(ui: &mut egui::Ui, enabled: bool) -> Option<&'static st
 }
 
 /// Size controls stay above the scroll area, so they remain reachable on long documents.
-pub(super) fn thumbnail_size(ui: &mut egui::Ui, t: &Tokens, view: &mut crate::DocView, enabled: bool) {
+pub(super) fn thumbnail_size(ui: &mut egui::Ui, t: &Tokens, view: &mut crate::DocView, enabled: bool, count: usize) {
     let before = view.thumbnail_zoom();
     let mut zoom = before;
     let label = ui
@@ -46,7 +46,7 @@ pub(super) fn thumbnail_size(ui: &mut egui::Ui, t: &Tokens, view: &mut crate::Do
         })
         .inner;
     ui.add_enabled_ui(enabled, |ui| {
-        ui.spacing_mut().slider_width = (ui.available_width() - 52.0 - 2.0 * ui.spacing().item_spacing.x).max(1.0);
+        ui.spacing_mut().slider_width = (ui.available_width() - 78.0 - 3.0 * ui.spacing().item_spacing.x).max(1.0);
         ui.horizontal(|ui| {
             if ui
                 .add_enabled_ui(zoom > *crate::canvas::THUMBNAIL_ZOOM_RANGE.start(), |ui| {
@@ -75,12 +75,126 @@ pub(super) fn thumbnail_size(ui: &mut egui::Ui, t: &Tokens, view: &mut crate::Do
             {
                 zoom += 0.25;
             }
+            // Which pages the panel lists: in a popup, so the thumbnails keep their room.
+            let windowed = view.thumb_range.is_some_and(|r| window(Some(r), count) != (0, count));
+            let button = icons::button(ui, "rows-3", 26.0, windowed, tl!("Choose which pages to show"));
+            egui::Popup::menu(&button).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+                ui.set_min_width(190.0);
+                page_window(ui, t, view, count);
+            });
         });
     });
     if zoom != before {
         view.set_thumbnail_zoom(zoom);
     }
     ui.add_space(6.0);
+}
+
+/// The pages the Pages panel lists: `range` (half-open page indexes) kept inside a document of
+/// `count` pages, or every page when there is none or it is empty.
+pub(crate) fn window(range: Option<(usize, usize)>, count: usize) -> (usize, usize) {
+    match range {
+        Some((start, end)) if start < count && end > start => (start, end.min(count)),
+        _ => (0, count),
+    }
+}
+
+/// Pages typed as `5`, `1-10` or `3-` (counted from 1, both ends included) as a half-open range
+/// of indexes. `None` for anything else or a range outside the document.
+pub(crate) fn parse_range(text: &str, count: usize) -> Option<(usize, usize)> {
+    let text = text.trim().replace(['–', '—', '~'], "-");
+    let (a, b) = match text.split_once('-') {
+        Some((a, b)) => (a.trim(), Some(b.trim())),
+        None => (text.as_str(), None),
+    };
+    let first: usize = a.parse().ok()?;
+    let last: usize = match b {
+        None => first,
+        Some("") => count,
+        Some(b) => b.parse().ok()?,
+    };
+    (first >= 1 && last >= first && first <= count).then(|| (first - 1, last.min(count)))
+}
+
+/// The block of `size` pages (aligned to `size`) that holds page `page`.
+pub(crate) fn block_around(page: usize, size: usize, count: usize) -> (usize, usize) {
+    let size = size.max(1);
+    let start = page / size * size;
+    (start.min(count.saturating_sub(1)), (start + size).min(count))
+}
+
+/// `shown` moved a whole window forward (`+1`) or back (`-1`), staying inside `count` pages.
+pub(crate) fn shifted(shown: (usize, usize), forward: bool, count: usize) -> (usize, usize) {
+    let len = shown.1.saturating_sub(shown.0).max(1);
+    if forward {
+        let start = shown.1.min(count.saturating_sub(len));
+        (start, (start + len).min(count))
+    } else {
+        let start = shown.0.saturating_sub(len);
+        (start, (start + len).min(count))
+    }
+}
+
+/// How many pages the Pages panel lists at a time, and which: a size to pick, a range to type, and
+/// steps to the next and previous pages. Long documents stay light and the pages wanted are at hand.
+fn page_window(ui: &mut egui::Ui, t: &Tokens, view: &mut crate::DocView, count: usize) {
+    let enabled = true;
+    if count == 0 {
+        return;
+    }
+    let (start, end) = window(view.thumb_range, count);
+    let all = view.thumb_range.is_none() || (start, end) == (0, count);
+    let size_id = ui.make_persistent_id(("pages-window-size", view.id));
+    let text_id = ui.make_persistent_id(("pages-window-range", view.id));
+    ui.add_enabled_ui(enabled, |ui| {
+        ui.horizontal(|ui| {
+            let current = if all { tl!("All pages").to_string() } else { format!("{}", end - start) };
+            let combo = craft_ui::ComboBox::from_id_salt(size_id).selected_text(current).width(78.0).show_ui(ui, |ui| {
+                if ui.selectable_label(all, tl!("All pages")).clicked() {
+                    view.thumb_range = None;
+                    view.panel_followed = None;
+                }
+                for n in [1usize, 5, 10, 20, 50] {
+                    if n < count && ui.selectable_label(!all && end - start == n, crate::i18n::fmt(tl!("{n} at a time"), &[("n", &n.to_string())])).clicked() {
+                        view.thumb_range = Some(block_around(view.current, n, count));
+                        view.panel_followed = None;
+                    }
+                }
+            });
+            combo.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, enabled, tl!("Pages shown at a time")));
+            let mut typed = ui.data_mut(|d| d.get_temp::<String>(text_id)).unwrap_or_else(|| format!("{}-{}", start + 1, end));
+            let field = ui.add(egui::TextEdit::singleline(&mut typed).desired_width(64.0).hint_text("1-10"));
+            let field = field.on_hover_text(tl!("Type the pages to show, such as 1-10"));
+            field.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, enabled, tl!("Page range")));
+            if field.changed() {
+                ui.data_mut(|d| d.insert_temp(text_id, typed.clone()));
+            }
+            // Enter or a click elsewhere ends the edit and applies the range.
+            if field.lost_focus() {
+                if let Some(range) = parse_range(&typed, count) {
+                    view.thumb_range = Some(range);
+                    view.panel_followed = None;
+                }
+                ui.data_mut(|d| d.remove::<String>(text_id));
+            } else if !field.has_focus() {
+                ui.data_mut(|d| d.remove::<String>(text_id));
+            }
+        });
+        if !all {
+            ui.horizontal(|ui| {
+                if ui.add_enabled(start > 0, egui::Button::new("◀")).on_hover_text(tl!("Previous pages")).clicked() {
+                    view.thumb_range = Some(shifted((start, end), false, count));
+                    view.panel_followed = None;
+                }
+                ui.label(egui::RichText::new(crate::i18n::fmt(tl!("{a}–{b} of {n}"), &[("a", &(start + 1).to_string()), ("b", &end.to_string()), ("n", &count.to_string())])).small().color(t.text_muted));
+                if ui.add_enabled(end < count, egui::Button::new("▶")).on_hover_text(tl!("Next pages")).clicked() {
+                    view.thumb_range = Some(shifted((start, end), true, count));
+                    view.panel_followed = None;
+                }
+            });
+        }
+    });
+    ui.add_space(4.0);
 }
 
 /// The page thumbnails. A click goes to the page; ⌘/Ctrl-click and ⇧-click pick several pages
@@ -130,9 +244,18 @@ pub(super) fn pages(
     let usual = (ui.available_width() - 40.0).clamp(1.0, 150.0);
     let w = (usual * view.thumbnail_zoom()).min(available);
     let count = info.pages.len();
-    let mut rows: Vec<Rect> = Vec::with_capacity(info.pages.len());
+    // A listing of some pages follows the current page: it moves to the block that holds it.
+    if follow
+        && let Some((a, b)) = view.thumb_range
+        && count > 0
+        && !(a..b.min(count)).contains(&view.current)
+    {
+        view.thumb_range = Some(block_around(view.current, b.saturating_sub(a), count));
+    }
+    let (shown_from, shown_to) = window(view.thumb_range, count);
+    let mut rows: Vec<Rect> = Vec::with_capacity(shown_to - shown_from);
     let mut dropped = false;
-    for (i, p) in info.pages.iter().enumerate() {
+    for (i, p) in info.pages.iter().enumerate().take(shown_to).skip(shown_from) {
         ui.vertical_centered(|ui| {
             let h = w * p.height / p.width.max(1.0);
             let sense = if editable { Sense::click_and_drag() } else { Sense::click() };
@@ -237,27 +360,27 @@ pub(super) fn pages(
         });
         ui.add_space(4.0);
     }
-    page_drag(ui, t, view, &rows, dropped);
-    file_drop(ui, t, view, &rows, editable && !modal);
+    page_drag(ui, t, view, &rows, shown_from, dropped);
+    file_drop(ui, t, view, &rows, shown_from, editable && !modal);
 }
 
 /// Files dragged in from outside go to the gap under the pointer: remember where the panel is
 /// and that gap, for the app to take the drop, and show where the pages would go.
-fn file_drop(ui: &mut egui::Ui, t: &Tokens, view: &mut crate::DocView, rows: &[Rect], editable: bool) {
+fn file_drop(ui: &mut egui::Ui, t: &Tokens, view: &mut crate::DocView, rows: &[Rect], base: usize, editable: bool) {
     if !editable {
         return;
     }
     let clip = ui.clip_rect();
     view.pages_panel = Some(clip);
     let pointer = ui.input(|i| i.pointer.hover_pos()).filter(|p| clip.contains(*p));
-    view.panel_gap = pointer.filter(|_| view.panel_drag.is_none()).and_then(|p| panel_gap(rows, p.y));
+    view.panel_gap = pointer.filter(|_| view.panel_drag.is_none()).and_then(|p| panel_gap(rows, p.y)).map(|g| g + base);
     if pointer.is_none() || ui.input(|i| i.raw.hovered_files.is_empty()) {
         return;
     }
     let painter = ui.painter().with_clip_rect(clip);
     painter.rect_stroke(clip.shrink(2.0), CornerRadius::same(6), Stroke::new(2.0, t.accent), egui::StrokeKind::Inside);
     if let (Some(gap), Some(first), Some(last)) = (view.panel_gap, rows.first(), rows.last()) {
-        let y = rows.get(gap).map_or(last.bottom() + 2.0, |r| r.top() - 3.0);
+        let y = rows.get(gap.saturating_sub(base)).map_or(last.bottom() + 2.0, |r| r.top() - 3.0);
         painter.line_segment([pos2(first.left(), y), pos2(first.right(), y)], Stroke::new(3.0, t.accent));
     }
 }
@@ -300,7 +423,7 @@ fn moved_index(p: usize, moving: &[usize], to: usize) -> usize {
 
 /// While thumbnails are dragged: a bar on the gap they would go to, the page count by the
 /// pointer, and scrolling near the panel's edges. On release, queue the move.
-fn page_drag(ui: &mut egui::Ui, t: &Tokens, view: &mut crate::DocView, rows: &[Rect], dropped: bool) {
+fn page_drag(ui: &mut egui::Ui, t: &Tokens, view: &mut crate::DocView, rows: &[Rect], base: usize, dropped: bool) {
     let Some(mut moving) = view.panel_drag.clone() else { return };
     // A drag that ended while the panel was closed (or elsewhere) leaves nothing to drop.
     if !dropped && !ui.input(|i| i.pointer.primary_down()) {
@@ -308,9 +431,9 @@ fn page_drag(ui: &mut egui::Ui, t: &Tokens, view: &mut crate::DocView, rows: &[R
         return;
     }
     let pointer = ui.input(|i| i.pointer.interact_pos());
-    let gap = pointer.and_then(|p| panel_gap(rows, p.y));
+    let gap = pointer.and_then(|p| panel_gap(rows, p.y)).map(|g| g + base);
     if let (Some(gap), Some(first), Some(last)) = (gap, rows.first(), rows.last()) {
-        let y = rows.get(gap).map_or(last.bottom() + 20.0, |r| r.top() - 3.0);
+        let y = rows.get(gap.saturating_sub(base)).map_or(last.bottom() + 20.0, |r| r.top() - 3.0);
         ui.painter().line_segment([pos2(first.left(), y), pos2(first.right(), y)], Stroke::new(3.0, t.accent));
     }
     if let Some(p) = pointer {
@@ -330,6 +453,12 @@ fn page_drag(ui: &mut egui::Ui, t: &Tokens, view: &mut crate::DocView, rows: &[R
         return;
     }
     view.panel_drag = None;
+    // Let go outside the window: the pages become a new PDF beside the document.
+    let screen = ui.ctx().content_rect();
+    if pointer.is_some_and(|p| !screen.shrink(2.0).contains(p)) {
+        view.pending_action = Some(crate::canvas::ViewAction::ExtractOutside);
+        return;
+    }
     let Some(gap) = gap else { return };
     moving.sort_unstable();
     moving.dedup();
@@ -371,5 +500,41 @@ mod page_moves {
         // Move [3] to the front: [3 0 1 2 4].
         let order: Vec<usize> = (0..5).map(|p| moved_index(p, &[3], 0)).collect();
         assert_eq!(order, [1, 2, 3, 0, 4]);
+    }
+}
+
+#[cfg(test)]
+mod page_windows {
+    use super::{block_around, parse_range, shifted, window};
+
+    #[test]
+    fn typed_ranges_count_from_one_and_stay_inside_the_document() {
+        assert_eq!(parse_range("1-10", 803), Some((0, 10)));
+        assert_eq!(parse_range(" 5 ", 803), Some((4, 5)));
+        assert_eq!(parse_range("790-", 803), Some((789, 803)));
+        assert_eq!(parse_range("790-900", 803), Some((789, 803)));
+        assert_eq!(parse_range("1–5", 803), Some((0, 5)), "an en dash works too");
+        for bad in ["", "0-5", "9-3", "900", "a-b", "-5"] {
+            assert_eq!(parse_range(bad, 803), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn the_window_never_leaves_the_document_and_shows_all_without_a_range() {
+        assert_eq!(window(None, 803), (0, 803));
+        assert_eq!(window(Some((0, 10)), 803), (0, 10));
+        assert_eq!(window(Some((795, 900)), 803), (795, 803));
+        assert_eq!(window(Some((900, 950)), 803), (0, 803), "a window past the end shows everything, not nothing");
+        assert_eq!(window(Some((5, 5)), 803), (0, 803));
+    }
+
+    #[test]
+    fn blocks_and_steps_keep_their_size_and_the_current_page_in_view() {
+        assert_eq!(block_around(12, 5, 803), (10, 15));
+        assert_eq!(block_around(802, 5, 803), (800, 803));
+        assert_eq!(shifted((0, 10), true, 803), (10, 20));
+        assert_eq!(shifted((10, 20), false, 803), (0, 10));
+        assert_eq!(shifted((795, 803), true, 803), (795, 803), "the last window stays put");
+        assert_eq!(shifted((0, 10), false, 803), (0, 10));
     }
 }

@@ -206,6 +206,8 @@ impl PdfCraftApp {
             os_events: None,
             host_save: None,
             host_dirty: None,
+            host_autosave: None,
+            last_host_autosave: None,
             close_request: None,
             save_prompt_button: Default::default(),
             save_prompt_seen: false,
@@ -775,6 +777,7 @@ impl PdfCraftApp {
         #[cfg(target_os = "macos")]
         craft_quit::on_close_request(ctx);
         self.autosave_tick(ctx, web_time::Instant::now());
+        self.host_autosave_tick(ctx, web_time::Instant::now());
         // Reload documents whose files a build rewrote (#431).
         #[cfg(not(target_arch = "wasm32"))]
         self.watch_files();

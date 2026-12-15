@@ -42,6 +42,7 @@ pub const LANGUAGE_CODES: &[(&str, &str)] = &[
     ("ko", "kor"),
     ("ar", "ara"),
     ("nl", "nld"),
+    ("th", "tha"),
 ];
 
 /// English names for [`LANGUAGE_CODES`] (dropdowns show code + name).
@@ -58,6 +59,7 @@ pub const LANGUAGE_NAMES: &[(&str, &str)] = &[
     ("ko", "Korean"),
     ("ar", "Arabic"),
     ("nl", "Dutch"),
+    ("th", "Thai"),
 ];
 
 /// Map a settings language code to a Tesseract one: trimmed, case-insensitive, allow-listed;
@@ -217,7 +219,42 @@ fn parse_tsv_bounded(tsv: &str) -> (Vec<Line>, bool) {
             words += 1;
         }
     }
+    for line in &mut lines {
+        merge_thai_tokens(line);
+    }
     (lines, false)
+}
+
+fn is_thai_token(text: &str) -> bool {
+    !text.is_empty() && text.chars().all(|c| matches!(u32::from(c), 0x0E00..=0x0E7F))
+}
+
+/// Tesseract's Thai data reports each letter (or mark) as its own "word", because Thai is written
+/// without spaces. A search for a Thai word would then never match. Neighbouring Thai tokens on a
+/// line whose gap is narrower than a letter (0.9 of the line's median Thai token width) are joined
+/// into one word; a wider gap is a real space between phrases and stays one.
+fn merge_thai_tokens(line: &mut Line) {
+    let mut widths: Vec<f32> = line.words.iter().filter(|w| is_thai_token(&w.text)).map(|w| w.rect[2] - w.rect[0]).filter(|w| *w > 0.0).collect();
+    if widths.len() < 2 {
+        return;
+    }
+    widths.sort_by(f32::total_cmp);
+    let limit = widths.get(widths.len() / 2).copied().unwrap_or(0.0) * 0.9;
+    let mut merged: Vec<Word> = Vec::with_capacity(line.words.len());
+    for word in std::mem::take(&mut line.words) {
+        match merged.last_mut() {
+            Some(prev) if is_thai_token(&prev.text) && is_thai_token(&word.text) && word.rect[0] - prev.rect[2] < limit => {
+                prev.text.push_str(&word.text);
+                prev.rect = [prev.rect[0].min(word.rect[0]), prev.rect[1].min(word.rect[1]), prev.rect[2].max(word.rect[2]), prev.rect[3].max(word.rect[3])];
+                prev.confidence = match (prev.confidence, word.confidence) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (a, b) => a.or(b),
+                };
+            }
+            _ => merged.push(word),
+        }
+    }
+    line.words = merged;
 }
 
 /// Parse `tesseract --list-langs` output: the header line ("List of available languages…"),
@@ -596,6 +633,18 @@ mod tests {
 5\t1\t1\t1\t1\t2\t55\t10\t30\t12\t91.0\tworld
 5\t1\t1\t2\t2\t1\t10\t30\t20\t12\t42.123\tsecond";
 
+    /// Thai letters Tesseract reports one by one are joined into words; a real space stays one.
+    #[test]
+    fn thai_letters_are_joined_into_words_and_spaces_kept() {
+        let row = |i: u32, left: u32, w: u32, text: &str| format!("5\t1\t1\t1\t1\t{i}\t{left}\t0\t{w}\t30\t80\t{text}\n");
+        // น า ย (gaps 0 and 4), then a 27-wide gap, then ใ จ (gap 2), then the Latin word "OK" after a gap.
+        let tsv = [row(1, 0, 20, "น"), row(2, 20, 20, "า"), row(3, 44, 20, "ย"), row(4, 91, 22, "ใ"), row(5, 115, 20, "จ"), row(6, 160, 40, "OK")].concat();
+        let words: Vec<String> = parse_tsv(&tsv).iter().flat_map(|l| l.words.iter().map(|w| w.text.clone())).collect();
+        assert_eq!(words, ["นาย", "ใจ", "OK"]);
+        let joined = &parse_tsv(&tsv)[0].words[0];
+        assert_eq!(joined.rect, [0.0, 0.0, 64.0, 30.0]);
+    }
+
     #[test]
     fn tsv_parses_words_into_lines() {
         let lines = parse_tsv(TSV);
@@ -685,11 +734,12 @@ mod tests {
         assert_eq!(language_code("ja"), "jpn");
         assert_eq!(language_code("ko"), "kor");
         assert_eq!(language_code("nl"), "nld");
+        assert_eq!(language_code("th"), "tha");
         assert_eq!(language_code("klingon"), "eng", "unknown → eng");
         assert_eq!(language_code(""), "eng");
         // The security property: whatever the settings say, only allow-listed codes reach a
         // process.
-        for code in ["en", "de", "fr", "es", "it", "pt", "ru", "zh", "ja", "ko", "ar", "nl", "klingon", "", " eng ", "EN/;rm"] {
+        for code in ["en", "de", "fr", "es", "it", "pt", "ru", "zh", "ja", "ko", "ar", "nl", "th", "klingon", "", " eng ", "EN/;rm"] {
             let mapped = language_code(code);
             assert!(LANGUAGE_CODES.iter().any(|(_, v)| *v == mapped), "{code:?} → {mapped:?} is not allow-listed");
         }

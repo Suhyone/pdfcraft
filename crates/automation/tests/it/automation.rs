@@ -11553,6 +11553,9 @@ fn thai_text_through_tools_saves_reopens_extracts_and_renders() {
         assert_eq!(ok(&mut a, "content_list", json!({"doc": doc}))["count"], 0);
         return;
     }
+    if pdfcraft_fonts::craft_thai_font().is_none() {
+        return;
+    }
     ok(&mut a, "page_add_text", args);
     assert!(page_text(&mut a, doc)[0].contains(text), "{:?}", page_text(&mut a, doc));
     ok(&mut a, "doc_save", json!({"doc": doc, "path": "thai.pdf"}));
@@ -11592,6 +11595,9 @@ fn thai_in_fill_sign_text_comments_fields_and_page_marks_is_drawn_and_found() {
             assert!(err.contains("Thai") && err.contains("CRAFT_FONTS_DIR"), "{tool}: {err}");
         }
         assert_eq!(ok(&mut a, "comment_list", json!({"doc": doc}))["comments"].as_array().map(Vec::len), Some(0));
+        return;
+    }
+    if pdfcraft_fonts::craft_thai_font().is_none() {
         return;
     }
     for (tool, args) in calls {
@@ -14630,6 +14636,9 @@ fn explicit_bundled_thai_font_choice_layout_edit_undo_and_reopen() {
         assert_eq!(page_text(&mut a, doc), before);
         return;
     }
+    if pdfcraft_fonts::craft_thai_font().is_none() {
+        return;
+    }
     assert_eq!(choice.unwrap()["preview_only"], false);
     ok(&mut a, "text_edit_layout", args.clone());
     assert_eq!(page_text(&mut a, doc), before);
@@ -14799,4 +14808,31 @@ fn vector_paths_are_listed_and_edited_through_tools() {
         assert_eq!(ok(&mut a, "vector_list", json!({"doc":doc,"page":1,"rect":region})), snapshot, "a refused edit changes nothing");
     }
     assert!(a.call("vector_list", &json!({"doc":doc,"page":1,"rect":[0, 0, 1]})).is_err());
+}
+
+/// A copy of a signed document with a page deleted is saved, not refused: a signed file can't be
+/// rewritten, so the copy is an incremental update of the signed one (the signature stays in it and
+/// reports the change), unless a full rewrite is asked for, which still says why it can't.
+#[test]
+fn a_copy_of_a_signed_document_is_saved_incrementally() {
+    let dir = workdir("signed-copy");
+    let mut a = auto(&dir);
+    ok(&mut a, "sign_id_create", json!({ "name": "Ada Lovelace", "key": "p256", "password": "secret12", "path": "ada.p12" }));
+    let opened = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }));
+    let (doc, pages) = (opened["doc"].as_u64().unwrap(), opened["pages"].as_u64().unwrap());
+    ok(&mut a, "sign_document", json!({ "doc": doc, "id": "ada.p12", "password": "secret12", "out": "signed.pdf" }));
+    ok(&mut a, "page_delete", json!({ "doc": doc, "pages": [2] }));
+    match a.call("doc_save", &json!({ "doc": doc, "path": "copy_full.pdf", "full": true })) {
+        Err(ToolError::Failed(m)) => assert!(m.contains("invalidate its signatures"), "{m}"),
+        other => panic!("a full rewrite of a signed document is refused: {other:?}"),
+    }
+    let r = ok(&mut a, "doc_save", json!({ "doc": doc, "path": "copy.pdf" }));
+    assert_eq!(r["incremental"], true, "{r}");
+    let signed = std::fs::read(dir.join("signed.pdf")).unwrap();
+    let copy = std::fs::read(dir.join("copy.pdf")).unwrap();
+    assert!(copy.starts_with(&signed), "the signed revision is kept byte for byte");
+    let mut b = auto(&dir);
+    let re = ok(&mut b, "doc_open", json!({ "path": "copy.pdf" }))["doc"].as_u64().unwrap();
+    assert_eq!(ok(&mut b, "doc_info", json!({ "doc": re }))["document"]["pages"], pages - 1);
+    assert_eq!(ok(&mut b, "sign_list", json!({ "doc": re }))["count"], 1);
 }

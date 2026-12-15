@@ -7019,6 +7019,9 @@ fn thai_headers_footers_and_watermarks_are_drawn_from_the_thai_face() {
         assert_eq!((footer.first_undrawable(), wm.first_undrawable()), (Some('ห'), Some('ล')));
         return;
     }
+    if pdfcraft_fonts::craft_thai_font().is_none() {
+        return;
+    }
     assert_eq!((footer.first_undrawable(), wm.first_undrawable()), (None, None));
     let mut doc = fixture();
     add_header_footer(&mut doc, &[0, 1], &footer, false, &cx()).unwrap();
@@ -7591,6 +7594,9 @@ fn added_thai_text_wraps_clusters_and_survives_reopen() {
         assert_eq!(list_added(&doc), before);
         return;
     }
+    if pdfcraft_fonts::craft_thai_font().is_none() {
+        return;
+    }
     assert_eq!(first_undrawable(&t), None);
     add_content(&mut doc, 0, &Content::Text(t.clone())).unwrap();
     let reopened = reopen(&doc);
@@ -7612,6 +7618,9 @@ fn added_thai_text_wraps_clusters_and_survives_reopen() {
 fn added_thai_text_wraps_between_dictionary_words() {
     if pdfcraft_fonts::document_thai_font().is_none() {
         eprintln!("skipping the Thai word wrapping checks: built without craft-fonts (set CRAFT_FONTS_DIR)");
+        return;
+    }
+    if pdfcraft_fonts::craft_thai_font().is_none() {
         return;
     }
     let text = "การประปาส่วนภูมิภาคให้บริการน้ำประปาที่สะอาดแก่ประชาชนทั่วประเทศ";
@@ -14397,6 +14406,9 @@ fn explicit_builtin_thai_replaces_an_unavailable_source_without_installing_a_fon
         assert_eq!(text::text_lines(&doc, 0).unwrap()[0].text, before[0].text);
         return;
     }
+    if pdfcraft_fonts::craft_thai_font().is_none() {
+        return;
+    }
     assert!(choice.is_some(), "the document-font menu must offer a bundled Thai replacement");
     let error = text::rewrite_block(&mut doc, 0, 0, Some("นน"), &text::BlockStyle::default()).unwrap_err().to_string();
     assert!(error.contains("UnavailableThai") && error.contains("Noto Sans Thai"), "{error}");
@@ -14438,6 +14450,9 @@ fn existing_thai_subset_uses_shaped_matching_face_without_embedding_variable_fon
         );
         return;
     }
+    if pdfcraft_fonts::craft_thai_font().is_none() {
+        return;
+    }
     // Synthetic source subset: only one Thai letter is encoded. No binary fixture or font
     // is committed; the complete, openly licensed matching face is the optional build input.
     let mut doc = text_page("BT /F1 16 Tf 50 700 Td (A) Tj ET BT /F2 12 Tf 50 600 Td (ab) Tj ET");
@@ -14476,6 +14491,9 @@ fn a_bold_thai_subset_is_not_completed_with_the_regular_bundled_face() {
         );
         return;
     }
+    if pdfcraft_fonts::craft_thai_font().is_none() {
+        return;
+    }
     let mut doc = text_page("BT /F1 16 Tf 50 700 Td (A) Tj ET");
     let cmap =
         doc.add(Object::Stream(Stream::flate(Dict::new(), b"1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfchar <41> <0E19> endbfchar")));
@@ -14505,6 +14523,9 @@ fn a_complete_program_in_another_style_does_not_keep_the_bundled_thai_face_out()
         );
         return;
     }
+    if pdfcraft_fonts::craft_thai_font().is_none() {
+        return;
+    }
     let mut doc = text_page("BT /F1 16 Tf 50 700 Td (A) Tj ET");
     let cmap =
         doc.add(Object::Stream(Stream::flate(Dict::new(), b"1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfchar <41> <0E19> endbfchar")));
@@ -14523,7 +14544,7 @@ fn a_complete_program_in_another_style_does_not_keep_the_bundled_thai_face_out()
     bold.set(b"DescendantFonts".to_vec(), Object::Array(descendants));
     doc.set(pdfcraft_cos::ObjRef::new(6, 0), Object::Dict(bold));
     let edited = text::rewrite_block(&mut doc, 0, 0, Some("ผู้ใช้"), &text::BlockStyle::default()).expect("completed with the bundled face");
-    assert_eq!(edited.substituted.as_deref(), pdfcraft_fonts::document_thai_font().map(|f| f.family));
+    assert_eq!(edited.substituted.as_deref(), pdfcraft_fonts::craft_thai_font().map(|f| f.family));
 }
 
 #[test]
@@ -15561,7 +15582,7 @@ fn unicode_row_breaks_break_the_row_instead_of_needing_a_glyph() {
 #[test]
 fn thai_paragraphs_break_the_row_on_unicode_row_breaks() {
     let rows = |doc: &Document| -> Vec<String> { text::text_lines(&reopen(doc), 0).unwrap().into_iter().map(|l| l.text).collect() };
-    let thai_face = pdfcraft_fonts::document_thai_font().is_some();
+    let thai_face = pdfcraft_fonts::craft_thai_font().is_some();
     if !thai_face {
         eprintln!("thai_paragraphs_break_the_row_on_unicode_row_breaks: built without craft-fonts, so only the legacy subset is checked");
     }
@@ -15640,4 +15661,23 @@ fn unknown_narrow_subset_auto_calibrates_horizontal_scale() {
         "expected Tz < 90.0 for substituted narrow subset, got {tz_values:?}\nlines_before: {lines_before:?}\ncontent:\n{}",
         String::from_utf8_lossy(&content)
     );
+}
+
+/// A line drawn inside its own rectangular clip (B-Pen and PDFsharp exports do this for every
+/// line) must not lose the end of a longer replacement to that clip.
+#[test]
+fn longer_text_is_not_cut_off_by_the_lines_own_rectangular_clip() {
+    for content in
+        ["q 70 690 40 20 re W* n BT /F1 12 Tf 72 700 Td (ab) Tj ET Q", "q 70 690 40 20 re W* n q 0 G BT /F1 12 Tf 72 700 Td (ab) Tj ET Q Q"]
+    {
+        let mut doc = text_page(content);
+        text::rewrite_block(&mut doc, 0, 0, Some("abcdefghijklmnop"), &text::BlockStyle::default()).unwrap();
+        let doc = reopen(&doc);
+        let block = text::text_blocks(&doc, 0).unwrap().remove(0);
+        assert_eq!(block.text, "abcdefghijklmnop");
+        let ops = pdfcraft_content::parse(&page_content_bytes(&doc, 0)).ops;
+        let clip = ops.iter().find(|op| op.is("re")).and_then(|op| op.nums::<4>()).unwrap();
+        assert!(clip[0] + clip[2] >= block.rect[2] - 0.01, "clip {clip:?} still cuts the text (box {:?})", block.rect);
+        assert!(clip[0] <= 70.0 + 0.01 && clip[1] <= 690.0 + 0.01 && clip[1] + clip[3] >= 710.0 - 0.01, "the clip only grows: {clip:?}");
+    }
 }

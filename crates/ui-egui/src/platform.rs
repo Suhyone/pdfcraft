@@ -11,6 +11,8 @@ pub(super) mod open_worker;
 pub(super) mod pickers;
 pub mod portable;
 #[cfg(not(target_arch = "wasm32"))]
+mod self_update;
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) mod system_fonts;
 pub mod ui_scale;
 pub mod updates;

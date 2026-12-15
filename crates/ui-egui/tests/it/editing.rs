@@ -6371,6 +6371,98 @@ fn host_dirty_hears_when_unsaved_work_appears_and_goes() {
 }
 
 #[test]
+fn host_autosave_gets_a_copy_of_unsaved_work_once_and_not_of_clean_documents() {
+    let copies = std::sync::Arc::new(std::sync::Mutex::new(Vec::<(String, usize)>::new()));
+    let sink = copies.clone();
+    let mut h = harness(2, move |app| {
+        app.set_option("organize", "on").unwrap();
+        app.host_autosave = Some(Box::new(move |name, bytes| {
+            sink.lock().unwrap().push((name.to_string(), bytes.len()));
+            Ok(())
+        }));
+    });
+    h.run_steps(3);
+    assert!(copies.lock().unwrap().is_empty(), "a freshly opened document has nothing to keep");
+    h.get_by_label("Rotate clockwise").click();
+    h.run_steps(3);
+    let got = copies.lock().unwrap().clone();
+    assert_eq!(got.len(), 1, "the first change is handed over at once, once: {got:?}");
+    assert!(got[0].1 > 0, "the copy holds the document");
+    h.run_steps(3);
+    assert_eq!(copies.lock().unwrap().len(), 1, "an unchanged document is not sent again");
+}
+
+#[test]
+fn the_top_bar_has_undo_and_redo_buttons_for_new_users() {
+    let mut h = harness(2, |app| {
+        app.set_option("organize", "on").unwrap();
+    });
+    assert!(h.state().session.get(h.state().views[0].id).unwrap().can_undo().is_none(), "nothing to undo yet");
+    h.get_by_label("Rotate clockwise").click();
+    h.run_steps(3);
+    assert!(h.state().session.get(h.state().views[0].id).unwrap().can_undo().is_some(), "the rotation is an undo step");
+    // The top bar's own button (its name holds the shortcut), not the menu item.
+    h.get_by_label_contains("Undo (").click();
+    h.run_steps(3);
+    let doc = h.state().session.get(h.state().views[0].id).unwrap();
+    assert!(doc.can_undo().is_none(), "the button took the rotation back");
+    assert!(doc.can_redo().is_some(), "and it can be redone");
+    h.get_by_label_contains("Redo (").click();
+    h.run_steps(3);
+    assert!(h.state().session.get(h.state().views[0].id).unwrap().can_undo().is_some(), "the Redo button put it back");
+}
+
+#[test]
+fn pages_dragged_out_of_the_window_become_a_new_pdf_beside_the_document() {
+    let dir = std::env::temp_dir().join(format!("pdfcraft-dragout-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = dir.join("book.pdf");
+    std::fs::write(&source, fixture(6)).unwrap();
+    let path = source.to_string_lossy().into_owned();
+    let mut h = harness(1, move |app| {
+        app.open_path(&path);
+    });
+    {
+        let app = h.state_mut();
+        let i = app.views.len() - 1;
+        app.active = Some(i);
+        app.views[i].select_pages(&[1, 2, 3]);
+        app.views[i].pending_action = Some(pdfcraft_ui_egui::canvas::ViewAction::ExtractOutside);
+    }
+    h.run_steps(4);
+    let made = dir.join("book (pages 2-4).pdf");
+    let bytes = std::fs::read(&made).expect("the pages were saved beside the document");
+    let doc = pdfcraft_cos::Document::open(std::sync::Arc::new(bytes)).unwrap();
+    assert_eq!(pdfcraft_model::pages(&doc).len(), 3, "exactly the three selected pages");
+    assert_eq!(std::fs::read(&source).unwrap(), fixture(6), "the document itself is untouched");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_pages_panel_can_list_a_range_of_pages_at_a_time() {
+    let mut h = harness(30, |app| app.right = Some(pdfcraft_ui_egui::RightPanel::Pages));
+    assert!(h.query_by_label("Page 1").is_some());
+    h.state_mut().views[0].thumb_range = Some((0, 5));
+    h.run_steps(3);
+    assert!(h.query_by_label("Page 5").is_some(), "the fifth page is listed");
+    assert!(h.query_by_label("Page 6").is_none(), "the sixth is not");
+    assert!(h.query_by_label("Page 30").is_none());
+    h.state_mut().views[0].thumb_range = Some((20, 25));
+    h.run_steps(3);
+    assert!(h.query_by_label("Page 21").is_some(), "a later range lists its own pages");
+    assert!(h.query_by_label("Page 1").is_none());
+}
+
+#[test]
+fn the_top_bar_has_a_magnifier_that_opens_the_find_bar() {
+    let mut h = harness(2, |_| {});
+    assert!(h.state().views[0].find.is_none(), "the find bar starts closed");
+    h.get_by_label_contains("Find in document (").click();
+    h.run_steps(3);
+    assert!(h.state().views[0].find.is_some(), "the magnifier opens the same find bar as Ctrl+F");
+}
+
+#[test]
 fn one_editor_contains_mixed_styles_and_visual_rows() {
     let _gpu = gpu();
     let bytes = source_font_fixture_with_text(

@@ -10,8 +10,14 @@ AddType text/javascript .js
   <FilesMatch "\.(wasm|js)$">
     Header set Cache-Control "public, max-age=31536000, immutable"
   </FilesMatch>
-  # These two keep fixed names and must always be re-checked.
-  <FilesMatch "^(index\.html|bridge\.js)$">
+  # These keep fixed names (sw.js must also be re-checked, or an old copy keeps running) and must always be re-checked.
+  <FilesMatch "^(index\.html|bridge\.js|offline\.js|sw\.js)$">
     Header set Cache-Control "no-cache, no-store, must-revalidate"
   </FilesMatch>
+</IfModule>
+
+# Upload limits for save_pdf.php on Apache with mod_php (.user.ini covers PHP-FPM / CGI). Keep above max_mb in pdf_config.php.
+<IfModule mod_php.c>
+  php_value upload_max_filesize 64M
+  php_value post_max_size 66M
 </IfModule>

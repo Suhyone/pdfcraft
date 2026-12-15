@@ -578,6 +578,9 @@ fn tab(ui: &mut egui::Ui, spec: TabSpec<'_>, close: &mut Option<usize>) -> egui:
 const MODE_BAR_RIGHT: f32 = 3.0 * 32.0 + 3.0 * 4.0 + 8.0;
 /// Narrowest search field the mode bar shows; below it the field becomes an icon button.
 const MODE_BAR_SEARCH_MIN: f32 = 140.0;
+/// Width of the quick buttons (Open, Undo, Redo) beside Save and Print, and their gaps. They show
+/// only while the search field keeps its least width beside them.
+const MODE_BAR_QUICK: f32 = 4.0 * 32.0 + 4.0 * 4.0 + 8.0;
 
 pub fn mode_bar(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let t = Tokens::get(ui.ctx());
@@ -641,6 +644,7 @@ pub fn mode_bar(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     let has_doc = app.active.is_some();
+                    let quick = left - MODE_BAR_RIGHT - MODE_BAR_QUICK >= MODE_BAR_SEARCH_MIN;
                     ui.add_enabled_ui(has_doc, |ui| {
                         let tip = crate::commands::command_tip(ui.ctx(), tl!("Print ({key})"), "print.dialog");
                         // A document that forbids printing says so here, before the dialog (#2669).
@@ -661,8 +665,29 @@ pub fn mode_bar(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                             app.dialog = Some(Dialog::Properties(PropsTab::Description));
                         }
                     });
+                    if quick {
+                        // What a first-time user reaches for: take a step back (or forward), and open a file.
+                        // Undo and Redo grey out when there is nothing to take back or redo.
+                        ui.add_space(4.0);
+                        for (id, icon, tip) in [("edit.redo", "redo-2", tl!("Redo ({key})")), ("edit.undo", "undo-2", tl!("Undo ({key})"))] {
+                            let enabled = has_doc && pdfcraft_engine::commands::command(id).is_some_and(|c| app.command_enabled(c));
+                            let tip = crate::commands::command_tip(ui.ctx(), tip, id);
+                            if ui.add_enabled_ui(enabled, |ui| icons::button(ui, icon, 32.0, false, &tip)).inner.clicked() {
+                                app.run_command(id);
+                            }
+                        }
+                        let tip = crate::commands::command_tip(ui.ctx(), tl!("Open ({key})"), "file.open");
+                        if icons::button(ui, "folder-open", 32.0, false, &tip).clicked() {
+                            app.run_command("file.open");
+                        }
+                        // The magnifier: the same search as Ctrl+F, for people who don't know the shortcut.
+                        let tip = crate::commands::command_tip(ui.ctx(), tl!("Find in document ({key})"), "edit.find");
+                        if ui.add_enabled_ui(has_doc, |ui| icons::button(ui, "search", 32.0, false, &tip)).inner.clicked() {
+                            app.run_command("edit.find");
+                        }
+                    }
                     ui.add_space(8.0);
-                    let search_w = (left - MODE_BAR_RIGHT).clamp(0.0, 260.0);
+                    let search_w = (left - MODE_BAR_RIGHT - if quick { MODE_BAR_QUICK } else { 0.0 }).clamp(0.0, 260.0);
                     let opened = if search_w >= MODE_BAR_SEARCH_MIN {
                         widgets::search_box(ui, tl!("Find tools and commands"), search_w).clicked()
                     } else {

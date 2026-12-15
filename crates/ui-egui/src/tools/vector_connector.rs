@@ -140,6 +140,21 @@ pub(crate) fn move_frame(paths: &mut [VectorPath], snap: &Snapshot, c: &Connecto
     follow_head(paths, snap, c);
 }
 
+/// Move the arrowhead of `c` by `delta` from where the snapshot has it: the leader's head end goes
+/// with it (the tail and any bends stay), and the arrowhead turns to follow the leader's last piece.
+pub(crate) fn move_head(paths: &mut [VectorPath], snap: &Snapshot, c: &Connector, delta: [f64; 2]) {
+    let Some(old) = original(snap, c.leader) else { return };
+    let mut pts = points(old);
+    let head_i = if c.tail_first { pts.len().checked_sub(1) } else { Some(0) };
+    let Some(p) = head_i.and_then(|i| pts.get_mut(i)) else { return };
+    *p = [p[0] + delta[0], p[1] + delta[1]];
+    if let Some(leader) = paths.get_mut(c.leader) {
+        leader.segments = polyline(&pts);
+        refresh_bbox(leader);
+    }
+    follow_head(paths, snap, c);
+}
+
 /// Take every bend out of the leader of `c`: a straight line from its first point to its last.
 pub(crate) fn straighten(paths: &mut [VectorPath], snap: &Snapshot, c: &Connector) {
     let Some(leader) = paths.get_mut(c.leader) else { return };
@@ -244,6 +259,19 @@ mod tests {
         move_frame(&mut paths, &snap, &c, [10.0, 20.0]);
         assert_eq!(points(&paths[1]), vec![[70.0, 35.0], [110.0, 80.0], [160.0, 15.0]]);
         assert_eq!(points(&paths[0])[0], [10.0, 20.0], "the frame moved by the delta");
+    }
+
+    #[test]
+    fn dragging_the_arrowhead_takes_the_leaders_head_end_with_it() {
+        let (mut paths, c) = callout();
+        let snap = snapshot(&paths, std::slice::from_ref(&c), false);
+        move_head(&mut paths, &snap, &c, [0.0, 40.0]);
+        let leader = points(&paths[1]);
+        assert_eq!(leader[0], [60.0, 15.0], "the tail stays on the frame");
+        assert_eq!(leader[1], [160.0, 55.0], "the head end moved by the drag");
+        let tip = points(&paths[2])[0];
+        assert!((tip[0] - 160.0).abs() < 1e-9 && (tip[1] - 55.0).abs() < 1e-9, "the arrowhead tip is on the new end: {tip:?}");
+        assert_eq!(patches(&paths, &snap).len(), 2, "the leader and the head changed, nothing else");
     }
 
     #[test]

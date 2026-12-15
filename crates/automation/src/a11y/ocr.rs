@@ -11,15 +11,7 @@ impl Automation {
         if let Some(d) = a.opt_num("dpi")? {
             settings.dpi = d.clamp(72.0, 600.0) as f32;
         }
-        if let Some(l) = a.opt_str("language")? {
-            if !pdfcraft_engine::ocr::LANGUAGES.iter().any(|x| x.0 == l) {
-                return Err(ToolError::InvalidArgs(format!(
-                    "unsupported language {l:?} (supported: {})",
-                    pdfcraft_engine::ocr::LANGUAGES.iter().map(|(c, _)| *c).collect::<Vec<_>>().join(", ")
-                )));
-            }
-            settings.language = l.into();
-        }
+        let language = a.opt_str("language")?;
         if let Some(e) = a.opt_str("engine")? {
             settings.engine = match e.trim().to_ascii_lowercase().as_str() {
                 "ocrs" => EngineChoice::Ocrs,
@@ -27,6 +19,25 @@ impl Automation {
                 "auto" | "automatic" | "ensemble" => EngineChoice::Auto,
                 other => return Err(ToolError::InvalidArgs(format!("unsupported engine {other:?} (ocrs, tesseract or auto)"))),
             };
+        }
+        if let Some(l) = language {
+            // The built-in models read English; other languages need an installed Tesseract with that
+            // language's data, which is then the engine unless one was named.
+            let builtin = pdfcraft_engine::ocr::LANGUAGES.iter().any(|x| x.0 == l);
+            if !builtin {
+                if !pdfcraft_engine::ocr::tesseract_reads(l) {
+                    return Err(ToolError::InvalidArgs(format!(
+                        "unsupported language {l:?} (the built-in models read: {}; an installed Tesseract also reads de, fr, es, it, pt, ru, zh, ja, ko, ar, nl, th)",
+                        pdfcraft_engine::ocr::LANGUAGES.iter().map(|(c, _)| *c).collect::<Vec<_>>().join(", ")
+                    )));
+                }
+                if a.opt_str("engine")?.is_none() {
+                    settings.engine = pdfcraft_engine::ocr::EngineChoice::Tesseract;
+                } else if settings.engine == pdfcraft_engine::ocr::EngineChoice::Ocrs {
+                    return Err(ToolError::InvalidArgs(format!("the built-in ocrs engine reads English only; use engine \"tesseract\" for {l:?}")));
+                }
+            }
+            settings.language = l.into();
         }
         settings.strategy = match a.opt_str("strategy")? {
             Some(s) => match s.trim().to_ascii_lowercase().as_str() {

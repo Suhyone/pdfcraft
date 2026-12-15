@@ -71,8 +71,20 @@ pub fn ui_thai_fonts() -> Vec<&'static CraftFont> {
     CRAFT_FONTS.iter().filter(|f| f.covers("Thai")).collect()
 }
 
-pub fn document_thai_font() -> Option<&'static CraftFont> {
+/// The Thai face from craft-fonts alone (no company fallback): what the tests of paths that are
+/// built on a craft-fonts face need before they run.
+pub fn craft_thai_font() -> Option<&'static CraftFont> {
     ui_thai_fonts().into_iter().next()
+}
+
+/// The Thai face PDF text is drawn with: the first craft-fonts Thai face, else this company
+/// build's own Thai face (Leelawadee, then TH Sarabun PSK), so Thai typed into a PDF works
+/// without `CRAFT_FONTS_DIR`. Regular weights only, as the craft-fonts path.
+pub fn document_thai_font() -> Option<&'static CraftFont> {
+    ui_thai_fonts().into_iter().next().or_else(|| {
+        let thai = || COMPANY_FONTS.iter().filter(|f| f.covers("Thai") && f.style == "Regular");
+        thai().find(|f| f.family == "Leelawadee").or_else(|| thai().next())
+    })
 }
 
 /// The `Deva` craft-fonts faces for Devanagari interface text (the Hindi catalog, file names,
@@ -312,6 +324,19 @@ pub static SHIPPORI_MINCHO: Option<&[u8]> = find("Shippori Mincho", "Regular");
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Thai typed into a PDF works in a build without `CRAFT_FONTS_DIR`: the company Thai face
+    /// stands in (a build that lists no company Thai face keeps refusing it).
+    #[test]
+    fn thai_pdf_text_falls_back_to_the_company_face() {
+        let face = document_thai_font();
+        let company = COMPANY_FONTS.iter().any(|f| f.covers("Thai"));
+        assert_eq!(face.is_some(), !ui_thai_fonts().is_empty() || company);
+        if ui_thai_fonts().is_empty() && company {
+            assert_eq!(face.map(|f| f.family), Some("Leelawadee"));
+            assert!(crate::shape_thai("สวัสดี").is_ok());
+        }
+    }
 
     #[test]
     fn cjk_fallback_order_follows_the_ui_language() {

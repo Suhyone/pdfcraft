@@ -3902,6 +3902,9 @@ fn thai_in_a_times_text_box_keeps_times_for_the_rest() {
     if pdfcraft_fonts::document_thai_font().is_none() {
         return;
     }
+    if pdfcraft_fonts::craft_thai_font().is_none() {
+        return;
+    }
     assert!(ap.contains("/PCTh1 ") && !ap.contains('?'), "the Thai is shaped: {ap}");
     assert_eq!(ap.matches("/TiRo 12 Tf").count(), 2, "Times is selected again after the Thai: {ap}");
     assert!(fonts.get(b"PCTh1").and_then(|f| f.as_dict()).is_some_and(|f| f.name(b"Subtype") == Some(&b"Type3"[..])), "{fonts:?}");
@@ -5482,6 +5485,9 @@ fn thai_in_fill_sign_text_and_text_boxes_is_drawn_from_the_thai_face() {
         let t = add_annotation(&mut doc, &new(0, Shape::TextBox { rect: [100.0, 600.0, 300.0, 650.0], font_size: 12.0 }), &meta("b")).unwrap();
         assert!(matches!(set_contents(&mut doc, 0, t, thai, &meta("")), Err(AnnotError::Undrawable(_))));
         assert_eq!(text(&list(&doc, 0)[t], b"Contents"), "hello");
+        return;
+    }
+    if pdfcraft_fonts::craft_thai_font().is_none() {
         return;
     }
     let reach = pdfcraft_fonts::shaped_text::thai_reach;

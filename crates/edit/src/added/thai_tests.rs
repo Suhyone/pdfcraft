@@ -27,7 +27,7 @@ fn thai_glyph_resources_refuse_a_row_past_the_glyph_budget() {
 /// cluster texts takes two codes, since each code's ToUnicode gives its own text.
 #[test]
 fn thai_glyph_resources_shard_distinct_clusters_at_the_font_boundary() {
-    let Some(face) = pdfcraft_fonts::document_thai_font() else {
+    let Some(face) = pdfcraft_fonts::craft_thai_font() else {
         eprintln!(
             "skipping thai_glyph_resources_shard_distinct_clusters_at_the_font_boundary: built without craft-fonts (set CRAFT_FONTS_DIR to run it)"
         );

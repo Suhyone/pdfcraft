@@ -187,7 +187,7 @@ pub fn right_panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                 }
                 if panel == RightPanel::Pages {
                     let enabled = !modal && view.panel_drag.is_none();
-                    thumbnail_size(ui, &t, view, enabled);
+                    thumbnail_size(ui, &t, view, enabled, info.pages.len());
                 }
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| match panel {
                     RightPanel::Comments => {
